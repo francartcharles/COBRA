@@ -2,7 +2,7 @@
 
 **Explicit finite element solver for fast dynamics**: impact, penetration, perforation, fragmentation and delamination. Cobra has a modern Fortran / OpenMP computation engine and a Python layer for pre- and post-processing. The Python layer includes a Qt graphical interface and handles meshing, materials, contact, cohesive interfaces, phase-field fracture, SPH and results.
 
-> Developed and designed by Dr. Charles Francart · Current version: **v1.0** · Licence: **GPL-3.0**
+> Developed and designed by Dr. Charles Francart · Current version: **v2.0** · Licence: **GPL-3.0**
 
 Cobra has two programs that communicate through files:
 
