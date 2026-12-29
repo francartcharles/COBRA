@@ -1,0 +1,113 @@
+\chapter{Job files, environment variables and solver messages}
+\label{ch:ref:files}
+
+\section{Files of a job folder}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.0cm}>{\raggedright\arraybackslash}p{10.6cm}}
+\toprule
+File & Content (writer $\to$ reader)\\
+\midrule\endhead
+\file{input.bin} & complete model: nodes, blocks, materials, conditions, interactions, loads, controls
+                   (\file{model.py} $\to$ \file{cobra\_io.f90}; binary stream, native byte order)\\
+\file{mesh.npz} & mesh with block types, parts, materials and reserve flags (post-processing)\\
+\file{case.cobra.json} & copy of the case as run (console mode and \emph{Continue} use it)\\
+\file{blocks.txt} & ``number, part (material, number of elements)'' per block: the solver messages cite blocks\\
+\file{sets.npz}, \file{sethist\_def.npz} & frozen sets; definitions of the set histories\\
+\file{weibull.npz} & Weibull strengths of the phase-field parts\\
+\file{exe.txt} & executable used (solver linked with user materials)\\
+\file{results.bin} & field frames (\file{cobra\_io.f90} $\to$ \file{results.py}; Appendix~\ref{app:files})\\
+\file{history.csv} & energies every 10 steps and at output times: \code{step, time, dt, kinetic, internal, hourglass,
+                     bulk\_viscosity, contact, total, contact\_nodes, eroded, external\_work, cohesive,
+                     cohesive\_failed}\\
+\file{cohesive.bin} & damage of the cohesive springs per frame (CSDMG)\\
+\file{sethist.bin} & histories of the sets with their own output interval\\
+\file{remesh.bin} & mesh changes of local remeshing and node splitting (display, restart)\\
+\file{restart\_1.bin}, \file{restart\_2.bin} & alternating restart files (the last complete one is used)\\
+\file{solver.log}, \file{vumat\_build.log} & output of the solver; compilation of the user materials\\
+\file{STOP} & stop request (written by the interface or the console, removed by the solver)\\
+\file{vtk/} & ParaView export (\file{cobra.pvd} + one \file{.vtu} per frame)\\
+\bottomrule
+\end{longtable}
+
+\section{Environment variables}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}p{10.0cm}}
+\caption{Environment variables (user settings first, then diagnostics and developer switches).}\label{tab:envall}\\
+\toprule
+Variable & Effect\\
+\midrule\endfirsthead
+\toprule Variable & Effect\\ \midrule\endhead
+\bottomrule\endfoot
+\multicolumn{2}{l}{\textbf{Python layer and interface}}\\
+\code{COBRA\_EXE} & solver executable (default: \file{build/})\\
+\code{COBRA\_MATDB} & file of the personal material library\\
+\code{COBRA\_JOURNAL} & journal file of the session; \code{0}: no journal\\
+\code{COBRA\_EMBED\_DIR} & folder where the files of self-contained cases are extracted\\
+\code{COBRA\_MESHLIB}, \code{COBRA\_NO\_MESHLIB} & path of the meshing kernels; \code{1}: numpy fallback\\
+\code{COBRA\_VUMAT\_FFLAGS} & extra compiler options of the user materials\\
+\code{COBRA\_VUMAT\_HEAP} & \code{1}: local arrays of the user materials on the heap (instead of the stack)\\
+\multicolumn{2}{l}{\textbf{Solver: run control}}\\
+\code{OMP\_NUM\_THREADS} & threads (set from the job setting)\\
+\code{COBRA\_T\_END} & new end time of a continued job\\
+\code{COBRA\_RESTART} & \code{0}: no restart file\\
+\code{COBRA\_RESTART\_DT} & interval of simulated time between restart files\\
+\code{COBRA\_RESTART\_FROM} & restart file to resume from\\
+\code{COBRA\_PRINT\_INTERVAL} & computing time between progress lines (s; default 60)\\
+\multicolumn{2}{l}{\textbf{Solver: diagnostics}}\\
+\code{COBRA\_VFAC} & threshold of the abnormal-velocity report, as a multiple of the reference velocity (default 10;
+                     \code{0}: off)\\
+\code{COBRA\_VUMAT\_TRACE} & \code{<element>[,<calls>]}: inputs and outputs of the user material for one element\\
+\code{COBRA\_VUMAT\_FPE}, \code{COBRA\_VUMAT\_MARK} & floating-point traps around the calls; markers in the log
+                     (single-element test)\\
+\code{COBRA\_CONTACT\_DEBUG} & description of the first $n$ contact detection calls\\
+\code{COBRA\_PF\_DUMP}, \code{COBRA\_PF\_CHECK}, \code{COBRA\_PF\_TIME} & phase-field: final $d$ and $H$ to a file,
+                     check of the Laplacian, timings\\
+\code{COBRA\_RM\_DEBUG}, \code{COBRA\_RM\_NODE}, \code{COBRA\_RM\_DUMP}, \code{COBRA\_RM\_ISO} & local remeshing:
+                     details, one node followed, crack nodes to a file, isolation ratio of the cut (0.5)\\
+\multicolumn{2}{l}{\textbf{Solver: developer switches (keep the defaults)}}\\
+\code{COBRA\_PENREL} & depth in facet sizes beyond which a penetrated slave node is ignored (0.5)\\
+\code{COBRA\_C3D8\_BBAR} & \code{0}: C3D8 without B-bar (locks in plasticity)\\
+\code{COBRA\_EFFWAVE} & \code{0}: critical step of user materials from $E$, $\nu$ only\\
+\code{COBRA\_BVDIR} & \code{0}: bulk viscosity of orthotropic materials on the maximum modulus instead of $M(\vect n)$\\
+\code{COBRA\_DCK}, \code{COBRA\_HGREC} & stiffness factor of the distortion control; recovery per step of the tangent
+                     hourglass stiffness ($10^{-3}$)\\
+\code{COBRA\_SPFAC}, \code{COBRA\_SPR}, \code{COBRA\_SPN}, \code{COBRA\_SPMAX} & node splitting: step factor after an
+                     event (0.5), settling ratio (0.005), minimum (20) and maximum (5000) number of reduced steps\\
+\code{COBRA\_LIPDT} & \code{0}: stiffness of the lip springs ignored in the critical step\\
+\code{COBRA\_NOLIP}, \code{COBRA\_LIPK}, \code{COBRA\_LIPD} & cohesive crack lips: forces disabled, stiffness bound
+                     (0.4), viscous damping of the pair\\
+\code{COBRA\_EXC} & contact pairs: pre-existing penetrations resorbed by displacement only (without velocity)\\
+\code{COBRA\_CFAC}, \code{COBRA\_CCAP} & adaptive margin of the incremental contact search\\
+\code{COBRA\_PCK} & stiffness factor of the particle (SPH) contact\\
+\end{longtable}
+
+\section{Messages of the solver}
+
+At start-up the solver lists the blocks (\code{block i: part X (material M, n el.)}), the controls, the materials, the
+interactions (number of tied / cohesive slave nodes, spring critical step), the initial critical step with its element
+and the estimated number of steps. During the run:
+
+\begin{itemize}
+  \item \textbf{Progress line} every 10\,\% of the simulated time and every \code{COBRA\_PRINT\_INTERVAL} seconds:
+        step, time, percentage, $\Delta t$, elapsed and remaining time, energies, contact nodes, eroded elements,
+        failed cohesive springs, and a line \code{energies / E0} (kinetic, internal, hourglass, viscosity, contact,
+        cohesive, external work) to spot the component that creates energy.
+  \item \textbf{Time-step collapse}: when the critical step is divided by 10, 100, 1000\ldots, the most critical
+        element is described (block / part, number in the block, critical step, centre, stresses, $V/V_0$, ratio to
+        the initial step, $l_e$ and $c$ current and initial, deletion SDV, non-finite SDVs, history of the last steps
+        with the SDVs that varied most). Below $10^{-6}$ times the initial step the job is stopped cleanly (last frame
+        written).
+  \item \textbf{User materials}: non-finite SDVs or stresses reported once per block (time, $\Delta t$, element, SDV
+        indices); debug builds stop on the faulty source line.
+  \item \textbf{Abnormal velocities}: nodes beyond \code{COBRA\_VFAC} times the reference velocity (largest initial or
+        prescribed velocity), at most 20, with their block, mass, active / eroded elements, the origin of the impulse
+        (element forces, cohesive springs, penalty contact, loads, kinematic contact) and the interactions acting on
+        them.
+  \item \textbf{Contact}: slave nodes deeper than half a master facet ignored (reported); pre-existing penetrations
+        resolved by 2\,\% of the facet size per step.
+  \item \textbf{Orphan nodes}: springs of nodes whose elements are all eroded released (count per interface).
+  \item \textbf{Geometric erosion}: first trigger per block and per criterion; summary at the end.
+  \item \textbf{End of job}: energy balance, timings (elements, contact, cohesive interfaces, surfaces after erosion,
+        outputs, remeshing), mean initial and final stiffness of the cohesive interfaces with stiffness from the
+        elements.
+\end{itemize}

@@ -1,0 +1,274 @@
+\chapter{Plasticity, rate and temperature}
+\label{ch:plasticity}
+
+\textbf{Main source files:} \file{cobra\_material.f90} (\code{mat\_update\_eff}, \code{flow\_stress},
+\code{ortho\_return}, \code{dp\_dilatant}), \file{cobra\_mat\_plastic.f90} (298 lines: hardening and rate laws),
+\file{cobra\_mat\_thermal.f90} (99 lines: softening and heating).
+
+\begin{codewarning}[Module header of \file{cobra\_mat\_plastic.f90} (reproduced verbatim)]
+\small\itshape
+The flow stress is the product sigma\_y = H(eps\_p) * R(epsdot\_p) * Theta(T) (Theta: thermal softening, module
+cobra\_mat\_thermal). The generic J2 radial return (cobra\_material) only needs these functions and their
+derivatives: adding a model = adding a ``case'' here and its declaration on the Python side.
+\end{codewarning}
+
+\section{J2 radial return (isotropic elasticity)}
+\label{sec:radialreturn}
+
+After the elastic predictor (and the equation of state), \src{cobra\_material.f90}{mat\_update\_eff} computes the
+pressure, the deviator and the von Mises stress of the trial state:
+\begin{equation}
+p = -\tfrac13\tr\ten\sigma^{\mathrm{tr}}, \qquad \ten s^{\mathrm{tr}} = \ten\sigma^{\mathrm{tr}} + p\ten I, \qquad
+q^{\mathrm{tr}} = \sqrt{\tfrac32\,\ten s^{\mathrm{tr}}:\ten s^{\mathrm{tr}}}
+\end{equation}
+The softening factor $\Theta(T)$ is evaluated at the temperature of the beginning of the step; if $\Theta \le 0$
+(molten material) the deviator is cancelled. If $q^{\mathrm{tr}} \le \sigma_y(\varepsilon_p, 0, T, p, D)$ the step is
+elastic. Otherwise the plastic multiplier solves the scalar consistency equation
+\begin{equation}
+g(\Delta\gamma) = q^{\mathrm{tr}} - 3G f_E\,\Delta\gamma - \sigma_y\!\left(\varepsilon_p + \Delta\gamma,
+\frac{\Delta\gamma}{\Delta t}, T, p, D\right) = 0, \qquad \Delta\gamma \in [0, q^{\mathrm{tr}}/3Gf_E]
+\label{eq:consistency}
+\end{equation}
+by a \textbf{safeguarded Newton} method: Newton steps $\delta = g/(3Gf_E + \sigma_y')$, a bracket $[lo, hi]$ updated
+from the sign of $g$, bisection whenever the iterate leaves the bracket, at most 60 iterations, tolerance
+$|\delta| \le 10^{-12}\max(\Delta\gamma, 10^{-10})$ or $hi - lo \le 10^{-14}$:
+\begin{fortran}
+         lo = 0.0_dp; hi = q/g3
+         dgam = (q - sy)/(g3 + dsy)
+         do it = 1, 60
+            if (dgam <= lo .or. dgam >= hi) dgam = 0.5_dp*(lo + hi)
+            call flow_stress(mat, ep, dgam, dt, theta, p, dmg, sy, dsy)
+            gfun = q - g3*dgam - sy
+            if (gfun > 0.0_dp) then
+               lo = dgam
+            else
+               hi = dgam
+            end if
+            step = gfun/(g3 + dsy)
+            dgam = dgam + step
+            if (abs(step) <= 1.0e-12_dp*max(dgam, 1.0e-10_dp) .or. (hi - lo) <= 1.0e-14_dp) exit
+         end do
+         dgam = min(max(dgam, 0.0_dp), q/g3)
+
+         s = s*(1.0_dp - g3*dgam/q)
+\end{fortran}
+The update is then
+\begin{equation}
+\ten s^{n+1} = \left(1 - \frac{3Gf_E\,\Delta\gamma}{q^{\mathrm{tr}}}\right)\ten s^{\mathrm{tr}}, \quad
+\ten\sigma^{n+1} = \ten s^{n+1} - p\ten I, \quad \varepsilon_p^{n+1} = \varepsilon_p^n + \Delta\gamma, \quad
+T^{n+1} = T^n + \Delta T(\sigma_y, \Delta\gamma)
+\end{equation}
+The safeguard makes the return robust to kinks of $\sigma_y$ (tables, rate laws with a threshold, pressure-dependent
+strengths). The pressure $p$ entering $\sigma_y$ is that of the trial state (it does not change during an isochoric
+return).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{radial_return.png}
+\caption{Radial return in the deviatoric plane (left) and scalar consistency equation (right).}
+\end{figure}
+
+\section{Return with orthotropic elasticity}
+
+With orthotropic elasticity the return is not radial. \src{cobra\_material.f90}{ortho\_return} solves, in the material
+axes, the closest-point projection
+\begin{equation}
+\ten\sigma = \ten\sigma^{\mathrm{tr}} - \Delta\gamma\,f_E\,\ten C:\ten N(\ten\sigma), \qquad
+q(\ten\sigma) = \sigma_y(\varepsilon_p + \Delta\gamma), \qquad \ten N = \frac{3}{2}\frac{\dev\ten\sigma}{q}
+\end{equation}
+by a fixed point on the direction $\ten N$ (at most 30 outer iterations) and, for each direction, a \emph{bisection} on
+$\Delta\gamma$ (at most 80 iterations, relative tolerance $10^{-13}$) restricted to $[0, d_{\min}]$, where
+$d_{\min} = \langle\ten\sigma^{\mathrm{tr}},\ten C\ten N\rangle/\langle\ten C\ten N,\ten C\ten N\rangle$ minimises $q$
+along the correction (``root searched before this minimum (beyond, $q$ increases again)''). Because $\ten C:\ten N$ has
+a volumetric part, the pressure varies during the return, $p(d) = p^{\mathrm{tr}} + d\,\tr(\ten C\ten N)/3$, which is
+accounted for in $\sigma_y(p)$; with an equation of state the pressure of the EOS is restored at the end (isochoric flow).
+
+\section{Hardening laws}
+\label{sec:hardening}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{hardening.png}
+\caption{Analytical hardening laws (left) and piecewise-linear table with its power-law trend (right).}
+\end{figure}
+
+\begin{longtable}{p{3.3cm}p{10.4cm}}
+\caption{Hardening models (\src{cobra\_mat\_plastic.f90}{hardening\_eval}).}\\
+\toprule
+Model (code) & $H(\varepsilon_p, p, D)$ and parameters\\
+\midrule\endfirsthead
+\toprule Model & $H$\\ \midrule\endhead
+Perfect (1) & $\sigma_0$\\
+Linear (2) & $\sigma_0 + H\varepsilon_p$\\
+Ludwik (3) & $A + B\varepsilon_p^n$ ($\varepsilon_p$ bounded below by $10^{-12}$; the hardening part of
+             Johnson-Cook)\\
+Voce (4) & $\sigma_0 + Q(1 - e^{-b\varepsilon_p})$\\
+G'Sell-Jonas (5) & $K(1 - e^{-w\varepsilon_p})\,e^{h\varepsilon_p^2}$ (rate through the rate module)\\
+Piecewise linear (12) & table $(\varepsilon_i, \sigma_i)$, $i = 1\dots n$: $\sigma_1$ for $\varepsilon_p \le \varepsilon_1$,
+             linear interpolation (bisection search) inside, $\sigma_n(\varepsilon_p/\varepsilon_n)^b$ beyond the last
+             point; $b$ = least-squares slope of $\ln\sigma$ vs $\ln\varepsilon$ on the points with
+             $\varepsilon > 0$ (\src{materials.py}{table\_trend\_exponent}), 0 with fewer than two such points; up to 1000
+             points\\
+JH-2 (6) & $\sigma^*_{\mathrm{HEL}}\,\max\big(s_i - D(s_i - s_f), 0\big)$ with $s_i = A(P^* + T^*)^N$,
+           $s_f = \min(BP^{*M}, s_{f,\max})$, $P^* = p/p_{\mathrm{HEL}}$, $T^* = T/p_{\mathrm{HEL}}$\\
+JH-1 (7) & intact: $S_1(p + T)/(P_1 + T)$ for $p < P_1$, linear to $(P_2, S_2)$ beyond; failed ($D \ge 1$):
+           $\min(\alpha p, s_{f,\max})$\\
+JHB (8) & intact: $S_i(p+T)/(P_i+T)$ for $p < P_i$, $S_i + (S_{i,\max} - S_i)(1 - e^{-a_i(p - P_i)})$ beyond; failed:
+          $S_f p/P_f$ then $S_f + (S_{f,\max} - S_f)(1 - e^{-a_f(p - P_f)})$; $a_i$, $a_f$ = 0 give slope continuity\\
+Drucker-Prager (9) & $\min\big(\max(d_0 + H\varepsilon_p + p\tan\beta, 0), q_{\max}\big)$, dilatancy angle $\psi$
+                     (§\ref{sec:dp})\\
+Zerilli-Armstrong BCC (10) & $C_0 + C_1\exp(-C_3T + C_4T\ln\dot\varepsilon^*) + C_5\varepsilon_p^n$\\
+Zerilli-Armstrong FCC (11) & $C_0 + C_2\varepsilon_p^{1/2}\exp(-C_3T + C_4T\ln\dot\varepsilon^*)$\\
+\bottomrule
+\end{longtable}
+For JH-1, JH-2, JHB and Drucker-Prager the derivative $\partial H/\partial\varepsilon_p$ returned is 0 (or $H$ for DP):
+the strength depends on the pressure and on the damage, updated after the return.
+
+\subsection{Cooperative yield of amorphous polymers, softening and hyperelastic network}
+\label{sec:coop}
+
+Hardening model \code{HARD\_COOP} (Python \code{"cooperative"}; \src{cobra\_mat\_plastic.f90}{coop\_stress},
+\src{cobra\_material.f90}{network\_stress}). Yield stress of Richeton, Ahzi, Daridon and R\'emond (\emph{Polymer} 46
+(2005) 6035), cooperative model of Fotheringham and Cherry written with the strain rate / temperature superposition:
+\begin{equation}
+\sigma_y = \left[\sigma_i(0) - mT + \frac{2k_BT}{V}\,\mathrm{asinh}\left(\frac{\dot\varepsilon_p}{\dot\varepsilon^*}\right)^{1/n}
+\right] M(\varepsilon_p),\qquad \dot\varepsilon^* = \dot\varepsilon_0\,e^{-\Delta H_\beta/RT}\quad (T < T_g),
+\end{equation}
+and above $T_g$: $\sigma_i = 0$, $\dot\varepsilon^* = \dot\varepsilon_0\,e^{-\Delta H_\beta/RT_g}\,
+10^{c_1(T - T_g)/(c_2 + T - T_g)}$ (WLF). Notation: in the Arrhenius term the $k$ of the paper is the gas constant $R$ ($\Delta H_\beta$ in J/mol, as in its Table 2), while $k_B$ (Boltzmann) stays in $2k_BT/V$, $V$ being an activation volume per chain segment (m$^3$; with $R$ this term would be $10^{24}$ times too large). Rate and temperature are inside the law (as for Zerilli-Armstrong: the
+temperature is passed instead of $\Theta$, the rate and softening modules must be \code{none}); the derivative with
+respect to the rate is bounded at $\dot\varepsilon_p \to 0$ ($\dot\varepsilon_p \ge 10^{-12}\dot\varepsilon^*$). Strain
+softening (Francart, thesis Strasbourg 2017): $M = \alpha e^{\beta\varepsilon_p} + \gamma e^{\delta\varepsilon_p}$
+($\alpha = 1$, $\gamma = 0$: none). Optional \textbf{hyperelastic network in parallel} (material category
+\code{CAT\_NETWORK} = 10, Python \code{"network"}, polymer family), added to the total Cauchy stress:
+\begin{equation}
+\begin{gathered}
+\ten\sigma = \ten\sigma_{ep} + M(\varepsilon_p)\,\ten\sigma_R(\ten F),\qquad
+\ten\sigma_R = \frac{\mu_R}{3J}\,\frac{\mathrm{dev}\,\bar{\ten B}}
+{1 - (\bar I_1 - 3)/N(T)},\\ \bar{\ten B} = J^{-2/3}\ten F\ten F^T,\quad N = N_0 + k_N\,(\min(T, T_g) - T_N),
+\end{gathered}
+\end{equation}
+for the Gent network with temperature-dependent locking of the thesis (model 1, \code{gent\_temperature}, requires
+the cooperative yield for $T_g$), which gives $(\mu_R/3)(\lambda^2 - 1/\lambda)/(1 - (I_1 - 3)/N)$ in incompressible
+uniaxial tension. The other network models take the deviatoric part of the hyperelastic stress of the elastomer
+models of Section~\ref{sec:hyper} (same codes 5--9 and parameters, $K = 0$): Yeoh, Gent, Arruda-Boyce, Ogden (2 or 3
+terms), tabulated uniaxial curve; neo-Hooke and Mooney-Rivlin are not offered. $M = 1$ when the plasticity is not the
+cooperative yield. $\ten\sigma_{ep}$ is the hypoelastic-plastic stress (elasticity of the material, e.g. Richeton's
+modulus, J2 return with $\sigma_y$); the pressure stays given by the elasticity or the EOS ($\ten\sigma_R$ is
+deviatoric). The network stress of the previous step is kept in the state variables 22--27 and
+\textbf{rotated with the stress} by the elements (same incremental rotation), so that at each step
+$\ten\sigma_{ep}$ is recovered exactly as stress $-$ stored network stress, updated by the law, and the new network
+stress (from the current $\ten F$, supplied to the material because \code{mat\_needs\_F} is true) is added back. The
+Gent N(T) denominator is bounded below by 0.01 (locking). The wave modulus of the time step includes
+$\frac43\,4M(0)\mu_0^R$ (initial network shear modulus with a margin of 4), and, since the tangent of the network grows
+by orders of magnitude near locking, each element also uses the measured tangent modulus of its stress increments
+(\code{eff\_wave\_modulus}, as for the VUMAT materials; with or without EOS): without it the explicit scheme becomes
+unstable once $\bar I_1 - 3$ approaches $N$. Former input files (network
+parameters $\mu_R, N_0, k_N, T_N$ after the 13 parameters of the cooperative yield) are still read. Not modelled: the
+rate and temperature dependence of $\mu_R$ and the transition range $\Delta T$ below $T_g$ of the thesis (its
+Eqs.~3.34 and 3.38 could not be read reliably), pressure dependence of the yield. Library presets PMMA and PC: the post-yield response is fitted by least squares (element-test reference of the code, constant displacement rate as in the tests, isothermal) on the digitised quasi-static experimental compression curves of Richeton, Ahzi, Vecchio, Jiang and Makradi (\emph{Int.\ J.\ Solids Struct.} 44 (2007) 7938, Figs.~8--9) with $M(0) = \alpha + \gamma = 1$ (peak = cooperative yield of the 2005 paper, within 5\,\% of the measured peaks between $-40$ and 80\,\textdegree C): PC $\alpha = 0.7348$, $\beta = -2.911$, $\gamma = 0.2652$, $\delta = 2.060$ without network (the hardening scales with the yield: $\gamma e^{\delta\varepsilon_p}$), rms error 4--6\,\% from $-40$ to 60\,\textdegree C; PMMA $\alpha = 0.4448$, $\beta = -4.478$, $\gamma = 0.5552$, $\delta = 0.2156$ with a Gent network $\mu_R = 45.56$\,MPa, $N = 5.039$ (its hardening goes from 0.9 to 3 times the yield between $-40$ and 80\,\textdegree C, which no single $M$ reproduces), rms error 5--10\,\%; larger errors above $T_g$ and on the dynamic curves (adiabatic heating not in the presets); PVC: $M = 1$ (no curves). Element test references:
+\code{eltest} adds the network stress (uniaxial stress: lateral strain solved so that the total lateral stress
+law $+$ network vanishes, with the hypoelastic or EOS pressure, no incompressibility assumption: near locking the
+compressive lateral network stress is balanced by a volume change; simple shear, uniaxial strain).
+
+\section{Rate sensitivity}
+\label{sec:rate}
+
+With $\dot\varepsilon^* = \dot\varepsilon_p/\dot\varepsilon_0$ and $\dot\varepsilon_p = \Delta\gamma/\Delta t$
+(\src{cobra\_mat\_plastic.f90}{rate\_eval}); $R = 1$ for $\dot\varepsilon_p \le 0$:
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Model & $R(\dot\varepsilon_p)$\\
+\midrule
+Johnson-Cook (1) & $1 + C\ln\dot\varepsilon^*$ for $\dot\varepsilon^* > 1$, else 1\\
+Cowper-Symonds (2) & $1 + (\dot\varepsilon_p/D)^{1/p}$\\
+Power law (3) & $(\dot\varepsilon^*)^m$ for $\dot\varepsilon^* > 1$, else 1\\
+JC + power law (4) & $1 + q(\dot\varepsilon^*)^p + C\ln\dot\varepsilon^*$ (log term for $\dot\varepsilon^* > 1$)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+The rate is the \emph{plastic} strain rate of the current increment, implicit in \eqref{eq:consistency}: the
+consistency equation includes the viscous overstress. The Python registry offers to restrict $R$ and $\Theta$ to one
+term of the hardening (Section~\ref{sec:flowstress}).
+
+\section{Thermal softening and heating}
+\label{sec:thermal}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{rate_temperature.png}
+\caption{Rate factors (left) and thermal factors (right).}
+\end{figure}
+
+With $T^* = \min\big(\max\big((T - T_{\mathrm{ref}})/(T_{\mathrm{melt}} - T_{\mathrm{ref}}), 0\big), 1\big)$
+(\src{cobra\_mat\_thermal.f90}{softening\_eval}):
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Model & $\Theta(T)$\\
+\midrule
+Johnson-Cook (1) & $1 - T^{*m}$\\
+Power law (2) & $(T/T_{\mathrm{ref}})^{-m}$, 0 for $T \ge T_{\mathrm{melt}}$ if $T_{\mathrm{melt}} > 0$\\
+Modified Johnson-Cook (3) & $(1 - T^*)^m$\\
+Modulus ratio (4) & $E(T)/E_0$ of \eqref{eq:ET} with its own $\theta^*$, $T_m$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+\paragraph{Adiabatic heating} (\src{cobra\_mat\_thermal.f90}{heating\_increment}):
+\begin{equation}
+\Delta T = \frac{\chi\,\sigma_y\,\Delta\gamma}{\rho\,C_p}
+\end{equation}
+with the Taylor-Quinney coefficient $\chi$, the converged flow stress and the density passed to the law. There is no
+heat conduction; the temperature is a state variable of the point (field TEMP), used at the next step by $\Theta$, by
+$E(T)$ and by the Johnson-Cook failure strain.
+
+\section{Drucker-Prager with dilatancy}
+\label{sec:dp}
+
+For the Drucker-Prager strength with a dilatancy angle $\psi > 0$ (\src{cobra\_material.f90}{dp\_dilatant}), the
+plastic potential is $G = q - p\tan\psi$: the flow produces a volumetric strain $\Delta\gamma\tan\psi$ which, restrained
+by the elasticity, raises the pressure. The equation solved by bisection (100 iterations) is
+\begin{equation}
+q^{\mathrm{tr}} - 3Gf_E\,\Delta\gamma = \sigma_y\big(\varepsilon_p + \Delta\gamma,\ p^{\mathrm{tr}} + Kf_E\,\Delta\gamma\tan\psi\big)
+\end{equation}
+If even $\Delta\gamma = q^{\mathrm{tr}}/3Gf_E$ leaves a positive residual, the state returns to the apex of the cone
+(deviator cancelled). Tension is cut off at the apex: when the pressure falls below $p_a = -(d_0 + H\varepsilon_p)/
+\tan\beta$ (where the strength vanishes) the state is set to the hydrostatic state $-p_a\bm I$, so that the hydrostatic
+tension cannot exceed the apex of the cone (with or without dilatancy). The plastic volumetric strain is stored in \code{statev(20)} and removed from the compression seen
+by the equation of state ($\mu = \rho e^{\varepsilon_v^p}/\rho_0 - 1$).
+
+\section{File / routine summary}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Computation & File & Routine\\
+\midrule
+Radial return & \file{cobra\_material.f90} & \code{mat\_update\_eff}\\
+Orthotropic return & \file{cobra\_material.f90} & \code{ortho\_return}\\
+Drucker-Prager dilatancy & \file{cobra\_material.f90} & \code{dp\_dilatant}\\
+Hardening & \file{cobra\_mat\_plastic.f90} & \code{hardening\_eval}, \code{hardening\_init}\\
+Zerilli-Armstrong & \file{cobra\_mat\_plastic.f90} & \code{za\_stress}\\
+Rate & \file{cobra\_mat\_plastic.f90} & \code{rate\_eval}\\
+Softening, heating & \file{cobra\_mat\_thermal.f90} & \code{softening\_eval}, \code{heating\_increment}\\
+Trend exponent of a table & \file{materials.py} & \code{table\_trend\_exponent}, \code{table\_flow}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+  \item The temperature entering $\Theta$ is that of the beginning of the step (explicit coupling); the heating of the
+        step is applied after the return.
+  \item Isotropic hardening only: no kinematic hardening (Bauschinger effect) in the built-in laws.
+  \item The orthotropic return uses a bisection on $\Delta\gamma$ (no Newton), with a fixed-point loop on the flow
+        direction: robust but more expensive; its convergence is not reported if the 30 outer iterations are reached.
+  \item For the pressure-dependent strengths (JH-1, JH-2, JHB, DP) the pressure in $\sigma_y$ is that of the trial state
+        (except the dilatant Drucker-Prager); the damage is updated after the return with the converged
+        $\Delta\gamma$.
+  \item The power-law trend of the piecewise-linear table governs the large strains: a table ending before necking
+        extrapolates a hardening that was not measured.
+\end{itemize}

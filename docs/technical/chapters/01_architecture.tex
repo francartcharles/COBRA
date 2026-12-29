@@ -1,0 +1,264 @@
+\chapter{Architecture and data flow}
+\label{ch:architecture}
+
+\textbf{Main source files:} \file{main.f90}, \file{cobra\_kinds.f90}, \file{cobra\_model.f90},
+\file{cobra\_io.f90}, \file{cobra\_solver.f90} (Fortran); \file{model.py}, \file{case.py}, \file{results.py}
+(Python).
+
+\section{Two layers, one binary interface}
+
+Cobra is split into two independent programs that communicate only through files:
+\begin{itemize}
+  \item the \textbf{solver} (\file{src/}, executable \file{cobra}, Fortran 2008 with OpenMP), which reads one binary
+        input file, integrates the equations of motion and writes binary result files. It has no external dependency
+        (no linear algebra library, no mesh library): ``stream'' unformatted I/O only
+        (\src{cobra\_io.f90}{read\_input}, header comment: \emph{``Binary inputs / outputs (stream access, without
+        external dependency). The format is written by python/cobra/model.py and read back by
+        python/cobra/results.py.''});
+  \item the \textbf{Python package} (\file{python/cobra/}), which builds the model (geometry, meshes, materials,
+        interactions, conditions, loads, sets), writes the input file, launches the solver as a subprocess, follows its
+        log, and reads, post-processes and displays the results. The graphical interface (\file{gui/}, PySide6 and
+        PyVista) is a client of this package: every operation it performs can also be scripted
+        (Chapter~\ref{ch:interface}).
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=6mm and 10mm, font=\small,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, text width=31mm, fill=blue!4},
+  fil/.style={draw, align=center, minimum height=7mm, text width=28mm, fill=yellow!10, font=\footnotesize\ttfamily},
+  ar/.style={-{Latex[length=2mm]}, thick}]
+\node[box] (gui) {Graphical interface\\ \footnotesize gui/app.py, widgets.py};
+\node[box, below=of gui] (case) {Case (JSON)\\ \footnotesize case.py};
+\node[box, below=of case] (model) {Model\\ \footnotesize model.py};
+\node[fil, right=18mm of model] (inp) {input.bin\\ sets.npz, blocks.txt\\ sethist\_def.npz};
+\node[box, right=18mm of inp, fill=green!5] (solver) {Fortran solver\\ \footnotesize cobra (src/*.f90)};
+\node[fil, above=of solver] (res) {results.bin\\ history.csv, sethist.bin\\ remesh.bin, restart\_*.bin\\ solver.log};
+\node[box, above=of res] (post) {Post-processing\\ \footnotesize results.py, fields.py,\\ sets.py, xyplot.py};
+\node[box, left=18mm of post] (view) {3D view, curves,\\ ParaView export};
+\node[box, below=of model] (cons) {Console mode / scripts\\ \footnotesize cobra\_job.py, journal .rpy};
+\draw[ar] (gui) -- (case); \draw[ar] (case) -- node[right]{\footnotesize build\_model} (model);
+\draw[ar] (model) -- node[above]{\footnotesize write} (inp);
+\draw[ar] (inp) -- node[above]{\footnotesize read\_input} (solver);
+\draw[ar] (solver) -- (res);
+\draw[ar] (res) -- node[right]{\footnotesize Results} (post);
+\draw[ar] (post) -- (view);
+\draw[ar] (view) -- (gui);
+\draw[ar] (cons) -- (model);
+\end{tikzpicture}
+\caption{Data flow between the Python layer and the Fortran solver.}
+\label{fig:dataflow}
+\end{figure}
+
+The solver is started by \src{model.py}{Model.run} with the command line
+\code{cobra <workdir>/input.bin <workdir>} and a small set of environment variables
+(Table~\ref{tab:env}): the number of OpenMP threads, the stack size of the threads
+(\code{OMP\_STACKSIZE=64M}, needed by user subroutines working on large packets), and the restart controls. Its standard
+output is captured line by line into \file{solver.log} and shown in the interface.
+
+\section{Data structures of the solver}
+\label{sec:datastructures}
+
+\subsection{Model, blocks and ``structure of arrays''}
+
+The whole model is a single derived type \code{model\_t} (\src{cobra\_model.f90}{model\_t}): nodal arrays
+\code{x0(3,nnode)} (initial coordinates), \code{u}, \code{v}, \code{a} (displacements, velocities, accelerations),
+\code{fint}, \code{fext}, \code{fcon} (internal, external and contact forces), \code{mass}, \code{inv\_mass}, the
+boundary conditions, the materials, the interactions, the loads and the control parameters. The elements are grouped
+in homogeneous \textbf{blocks} (\code{block\_t}): one element type, one material, one set of element options (hourglass,
+distortion control, phase-field, SPH, rigid body\dots). A part of the interface produces one or several blocks
+(one per element type and material).
+
+The module header states the organisation:
+\begin{fortran}
+!> "Structure of arrays" organisation: each field is a contiguous array, the elements of a block are reordered by colour
+!> so that the assembly of the nodal forces is parallel without write conflict.
+\end{fortran}
+Every per-element quantity of a block is a contiguous array indexed by the (reordered) element number:
+\code{stress(6,nel)}, \code{statev(NSV,nel)} (material state variables), \code{vol0(nel)}, \code{active(nel)}
+(1 active, 0 eroded), \code{edt(nel)} (critical time step of the element), \code{jr(nel)} ($V/V_0$), \code{lec(4,nel)}
+(characteristic length and wave speed, for diagnostics), and optional arrays allocated only when a feature needs them
+(hourglass forces \code{hgf}, user state variables \code{sdv}, phase-field arrays, SPH arrays\dots). The original
+element number is kept in \code{orig(nel)} and its inverse in \code{pos(nel)}, so that outputs are written in the
+original order.
+
+\subsection{Colouring and chunks}
+\label{sec:colouring}
+
+The assembly of the internal forces $\vect f^{\mathrm{int}}_a = \sum_e \vect f^e_a$ is the only operation where two
+elements write to the same memory (their common nodes). Instead of atomic operations or private copies of the force
+array, Cobra \textbf{colours} the elements of each block so that two elements of the same colour never share a node
+(\src{cobra\_model.f90}{color\_block}): a greedy algorithm assigns to each element the smallest colour not used by any of
+its nodes, using two 64-bit masks per node (hence at most \code{MAX\_COLORS = 128} colours), then a counting sort
+reorders the connectivity by colour (\code{cptr(c)} points to the first element of colour \code{c}).
+
+\begin{fortran}
+         c = 0
+         do w = 1, 2
+            if (forb(w) /= -1_i8) then
+               do b = 0, 63
+                  if (.not. btest(forb(w), b)) then
+                     c = (w - 1)*64 + b + 1
+                     exit
+                  end if
+               end do
+               if (c > 0) exit
+            end if
+         end do
+         if (c == 0) error stop 'Colouring: more than MAX_COLORS colours needed'
+\end{fortran}
+
+Within a colour, elements are processed in \textbf{chunks} of \code{NBLK = 32} consecutive elements
+(\src{cobra\_kinds.f90}{NBLK}, ``the nblock of the VUMATs''), distributed to the threads with
+\code{schedule(dynamic)} (\src{cobra\_solver.f90}{internal\_forces}). All material routines therefore work on packets
+of at most 32 points, the natural interface of the user subroutines (Chapter~\ref{ch:vumat}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.62]
+\foreach \i in {0,...,7} \foreach \j in {0,...,3} {
+  \pgfmathtruncatemacro{\c}{mod(\i,2)+2*mod(\j,2)}
+  \ifcase\c \def\col{blue!35}\or\def\col{orange!45}\or\def\col{green!35}\or\def\col{purple!30}\fi
+  \fill[\col] (\i,\j) rectangle ++(1,1);
+  \draw (\i,\j) rectangle ++(1,1);
+  \node[font=\tiny] at (\i+0.5,\j+0.5) {\c};
+}
+\node[align=left, font=\small, anchor=west] at (8.6,2) {In 2D a structured quadrilateral mesh needs 4 colours\\
+(8 in 3D for hexahedra): two elements of the same colour\\ share no node and can be assembled concurrently.};
+\end{tikzpicture}
+\caption{Element colouring (illustration on a structured 2D mesh).}
+\end{figure}
+
+\subsection{Element types and global constants}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llll}
+\toprule
+Code (\code{etype}) & Name & Nodes & Integration\\
+\midrule
+1 & C3D8R & 8 & 1 point, hourglass control (Section~\ref{sec:hex8r})\\
+2 & C3D4 & 4 & 1 point, constant strain (Section~\ref{sec:tet4})\\
+3 & SPH & 1 & particle (Chapter~\ref{ch:sph})\\
+4 & C3D8 & 8 & $2\times2\times2$ points, selective B-bar (Section~\ref{sec:hex8})\\
+\bottomrule
+\end{tabular}
+\caption{Element type codes (\src{cobra\_kinds.f90}{ETYPE\_*}); they must match \code{ELEMENT\_TYPES} in
+\file{model.py}.}
+\end{table}
+
+Other global constants of \file{cobra\_kinds.f90}: double precision \code{dp = real64} for all computations, single
+precision \code{sp} for some diagnostic arrays and for the result files, \code{NGP8 = 8} integration points of the
+C3D8 element, and \code{VOL\_ERODE = 0.01}: for materials with a failure model, an element whose volume falls below 1\,\%
+of its initial volume (crushed or inverted) is eroded instead of stopping the run.
+
+\section{Initialisation (\code{setup\_model})}
+\label{sec:setup}
+
+\src{cobra\_solver.f90}{setup\_model} prepares the model after reading the input file:
+\begin{enumerate}
+  \item reads the developer environment variables (Table~\ref{tab:env});
+  \item allocates the nodal arrays;
+  \item for each block: colouring and reordering, allocation of the per-element arrays (critical step, $V/V_0$, stress,
+        state variables), initialisation of the material state (\code{mat\_init\_state}, initial temperature
+        \code{T0} or per-element temperature field), material axes per element for orthotropic materials and user
+        materials with a local orientation, SPH initialisation, hourglass and distortion-control arrays, and messages
+        describing the options effectively used;
+  \item interactions: Tie slave flags, local-remeshing set-up, contact surfaces and adjustment of initial overlaps
+        (\code{contacts\_rebuild}, \code{contacts\_adjust\_initial});
+  \item initial volumes and \textbf{lumped masses} (Section~\ref{sec:lumped});
+  \item mass of the Tie slave nodes carried by the master nodes (\code{tie\_add\_mass}), initialisation of the
+        cohesive interfaces and of their spring critical step (\code{coh\_dt});
+  \item \code{inv\_mass} $= 1/m_{\mathrm{aug}}$ (0 for a massless node), phase-field set-up (\code{pf\_setup}),
+        integration points of the C3D8 blocks (\code{hex8\_setup}) and rigid bodies (\code{rigid\_setup}).
+\end{enumerate}
+A negative initial volume stops the program with the original element number (``check the connectivity
+orientation'').
+
+\section{Environment variables}
+
+Most options are carried by the input file. A few environment variables control the run itself or are developer
+switches kept for diagnostics; they are listed here because they change the behaviour of the solver.
+
+\begin{longtable}{p{4.2cm}p{9.6cm}}
+\caption{Environment variables read by the solver.}\label{tab:env}\\
+\toprule
+Variable & Effect (source)\\
+\midrule\endfirsthead
+\toprule Variable & Effect\\ \midrule\endhead
+\code{OMP\_NUM\_THREADS} & number of threads (set by \code{Model.run(threads=...)}).\\
+\code{COBRA\_T\_END} & new end time of a continued run (\src{cobra\_solver.f90}{run\_simulation}).\\
+\code{COBRA\_RESTART} & \code{0}: no restart file written at the end.\\
+\code{COBRA\_RESTART\_DT} & interval of simulated time between periodic restart files.\\
+\code{COBRA\_RESTART\_FROM} & restart file to resume from (``Continue simulation'').\\
+\code{COBRA\_PRINT\_INTERVAL} & interval of computing time between progress lines (default 60 s).\\
+\code{COBRA\_PENREL} & depth (in facet sizes) beyond which a penetrated slave node is ignored by the contact
+                      (default 0.5).\\
+\code{COBRA\_C3D8\_BBAR} & \code{0}: C3D8 without B-bar (plain full integration, volumetric locking possible).\\
+\code{COBRA\_EFFWAVE} & \code{0}: critical step of user materials from the elastic modulus only (no effective wave
+                       speed).\\
+\code{COBRA\_BVDIR} & bulk viscosity variant switch (developer).\\
+\code{COBRA\_DCK}, \code{COBRA\_HGREC} & distortion-control stiffness factor, hourglass recovery (developer).\\
+\code{COBRA\_VUMAT\_FPE}, \code{\_TRACE}, \code{\_MARK} & floating-point traps, trace of the inputs/outputs of one
+                       element, markers of the user subroutines (debug builds, Chapter~\ref{ch:vumat}).\\
+\code{COBRA\_PF\_*}, \code{COBRA\_RM\_*} & phase-field and remeshing diagnostics (time, dumps, checks).\\
+\code{COBRA\_EXC}, \code{COBRA\_CFAC}, \code{COBRA\_CCAP}, \code{COBRA\_PCK}, \code{COBRA\_LIP*},
+\code{COBRA\_NOLIP}, \code{COBRA\_CONTACT\_DEBUG} & contact and crack-lip tuning switches (developer).\\
+\bottomrule
+\end{longtable}
+
+\section{Files of a job}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+File & Content (writer $\to$ reader)\\
+\midrule
+\file{input.bin} & complete model: nodes, blocks, materials, conditions, interactions, loads, controls
+                   (\file{model.py} $\to$ \file{cobra\_io.f90})\\
+\file{sets.npz}, \file{blocks.txt}, \file{sethist\_def.npz}, \file{weibull.npz} & sets, block names, definitions of the
+                   set histories, Weibull strengths (Python side)\\
+\file{results.bin} & field frames (\file{cobra\_io.f90} $\to$ \file{results.py}), Appendix~\ref{app:files}\\
+\file{history.csv} & energies every 10 steps and at output times\\
+\file{sethist.bin} & histories of the sets with their own output interval\\
+\file{remesh.bin} & mesh changes of the local remeshing (phase-field fracture)\\
+\file{restart\_1.bin}, \file{restart\_2.bin} & alternating restart files (Chapter~\ref{ch:io})\\
+\file{solver.log} & standard output of the solver\\
+\file{STOP} & stop request (written by the interface or the console, removed by the solver)\\
+\bottomrule
+\end{tabularx}
+\caption{Files of a job folder.}
+\end{table}
+
+\section{File / routine summary}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lll}
+\toprule
+Computation & File & Routine\\
+\midrule
+Program entry & \file{main.f90} & \code{cobra\_main}\\
+Reading the model & \file{cobra\_io.f90} & \code{read\_input}\\
+Colouring and reordering & \file{cobra\_model.f90} & \code{color\_block}\\
+Initialisation, masses & \file{cobra\_solver.f90} & \code{setup\_model}\\
+Time loop & \file{cobra\_solver.f90} & \code{run\_simulation}\\
+Writing the model & \file{model.py} & \code{Model.write}\\
+Launching the solver & \file{model.py} & \code{Model.run}\\
+Reading the results & \file{results.py} & \code{Results}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+  \item The binary files use the native byte order and the native integer/real sizes on both sides
+        (\file{cobra\_io.f90} header): input and result files are portable between machines of the same endianness
+        only (little-endian x86-64 and ARM in practice).
+  \item The colouring is limited to 128 colours; a pathological mesh (very high node valence, e.g. many tetrahedra
+        around one node) stops the run with an explicit message.
+  \item Several developer environment variables (Table~\ref{tab:env}) change the numerical behaviour; a job run with
+        such a variable set in the shell is not reproducible from its \file{input.bin} alone.
+\end{itemize}

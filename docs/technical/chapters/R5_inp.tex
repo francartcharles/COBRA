@@ -1,0 +1,118 @@
+\chapter{Keyword (.inp) files: import and export}
+\label{ch:inp}
+
+Cobra reads and writes the keyword input format (\file{.inp}) widely used by explicit finite element codes. The
+import (\file{inp\_reader.py}, \file{inp\_conditions}, \file{inp\_interactions}, \file{inp\_materials}) turns a file
+into parts, interactions, conditions and materials of a case; the export (\file{inp\_writer.py}) writes the assembled,
+meshed case for explicit dynamics. This chapter lists what is supported in both directions.
+
+\section{Import}
+
+\subsection{Meshes, parts and instances}
+
+\begin{itemize}
+  \item \textbf{Flat file} (no \code{*Part}): one part named after the file. \textbf{Assembly file}
+        (\code{*Part} / \code{*Assembly} / \code{*Instance}): one Cobra part per instance, with its translation and
+        rotation (translation applied before the rotation), the node sets of the part or of the assembly
+        (\code{instance=}), and ``independent'' instances whose mesh is in the \code{*Instance} block. The mesh
+        reading stops at \code{*End Assembly}.
+  \item \textbf{Elements}: C3D8R, C3D8 (and C3D8H, C3D8I: part with full integration, without hybrid formulation or
+        incompatible modes), C3D8RH, C3D4, C3D4H; CPE, CPS and CAX with 3 and 4 nodes (4R, 4; H and I variants
+        converted). Unavailable types are converted with a warning; shells and membranes are not read.
+  \item \textbf{Sections}: \code{*Solid Section} (material, thickness of 2D sections, plane-stress type for CPS); a
+        part whose sections use several materials is split into one part per material (``instance / material'');
+        the case material with the same name as the section material is assigned automatically.
+  \item \textbf{Orientations}: \code{*Orientation} RECTANGULAR or CYLINDRICAL (points a, b, origin c, additional
+        rotation about a local axis), discrete orientations per element (\code{*Distribution, location=ELEMENT}),
+        composite sections with one ply per region (ply angle or own orientation, stacking direction); the axes
+        follow the rotation of the instance. Multi-ply composite sections in the same elements: first ply kept
+        (warning). Node-based orientations are not supported.
+  \item \textbf{Scale factor}: 0.001 converts a model in mm-t-s-MPa (coordinates, and the properties of the
+        interactions, conditions and materials).
+\end{itemize}
+
+\subsection{Interactions}
+\begin{itemize}
+  \item \code{*Surface} (type ELEMENT or NODE, in the parts or the assembly), \code{*Elset} / \code{*Nset}
+        \code{instance=}; a surface is mapped to the part(s) that carry it (Cobra interactions apply to whole parts;
+        for ties and cohesive interfaces only the facing faces within the tolerance are bonded).
+  \item \code{*Surface Interaction}: \code{*Friction} ($\mu$), \code{*Surface Behavior} (HARD $\to$ hard contact,
+        other $\to$ penalty), \code{*Cohesive Behavior} + \code{*Damage Initiation} MAXS / QUADS + \code{*Damage
+        Evolution} ENERGY (BK or mode-independent) or DISPLACEMENT $\to$ cohesive interface.
+  \item \code{*Contact Pair} (slave, master) $\to$ contact or cohesive interface depending on its property;
+        \code{*Tie} (position tolerance) $\to$ tie; general contact \code{*Contact}, \code{*Contact Inclusions} (ALL
+        EXTERIOR or pairs), \code{*Contact Property Assignment} $\to$ general contact (pairs already bonded excluded,
+        self-contact not imported).
+\end{itemize}
+
+\subsection{Conditions, loads, amplitudes}
+\begin{itemize}
+  \item \code{*Boundary}: ENCASTRE, PINNED, XSYMM / YSYMM / ZSYMM, XASYMM / YASYMM / ZASYMM, dofs 1 to 3 blocked,
+        \code{type=VELOCITY} (with \code{amplitude=}); non-zero prescribed displacements are not imported.
+  \item \code{*Initial Conditions, type=VELOCITY / TEMPERATURE}; \code{*Cload} (dofs 1 to 3, amplitude);
+        \code{*Dsload} P and \code{*Dload} Pn (pressures on element faces S1\ldots S6); \code{*Amplitude} TABULAR
+        (SMOOTH STEP linearised).
+  \item Node sets are those of the instances (\code{part.set}); every assembly surface gives a node set
+        ``\code{<surface> (surface)}'' used for the pressures. Conditions of all the steps are accumulated; velocities
+        and pressures are converted by the scale factor.
+\end{itemize}
+
+\subsection{Materials}
+\code{*Density}; \code{*Elastic} (isotropic, ENGINEERING CONSTANTS, LAMINA with $E_3 = E_2$, $\nu_{13} = \nu_{12}$,
+$\nu_{23} = E_2/(2G_{23}) - 1$); \code{*Hyperelastic} NEO HOOKE / MOONEY-RIVLIN ($\mu = 2C_{10}$, $K = 2/D_1$);
+\code{*Plastic} (one line: perfect; two: linear; more: piecewise-linear table with power-law trend; \code{hardening=
+JOHNSON COOK}: Ludwik + thermal softening); \code{*Rate Dependent} (JOHNSON COOK; POWER LAW $\to$ Cowper-Symonds);
+\code{*Specific Heat} + \code{*Inelastic Heat Fraction} (adiabatic heating); \code{*Eos} USUP (Mie-Grüneisen);
+\code{*Damage Initiation} JOHNSON COOK / DUCTILE / HASHIN / MAXPS (default erosion strain $\varepsilon_\text{max}$, to
+adjust). The family is chosen from the models. \code{*User Material} $\to$ user material prefilled (PROPS, NSTATEV and
+deletion SDV from \code{*Depvar, delete=}, mm-t-s-MPa units if the scale factor is 0.001, $E$ and $\nu$ proposed from
+PROPS(1) and PROPS(2) when plausible); the source file remains to be given. A material with the same name already in
+the case is kept.
+
+\section{Export}
+
+\emph{File $\blacktriangleright$ Export the meshed model (.inp)\ldots} writes the assembled, meshed case (active items
+only) in SI or mm-t-s-MPa units (lengths $\times10^3$, stresses $/10^6$, densities $/10^{12}$, velocities
+$\times10^3$, energies in mJ; user-material constants written as given, in the units of the user material). What has
+no keyword equivalent is listed after the export.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{11.0cm}}
+\toprule
+Item & Written as\\
+\midrule\endhead
+Model space & comment \code{** Model space: 3D | 2D planar | 2D axisymmetric}; 2D models: two coordinates per node, no
+              dof 3\\
+Parts & one \code{*Part} per Cobra part, one \code{*Instance} at the identity; sets and surfaces in the assembly\\
+Elements & C3D8R, C3D8 (full integration), C3D4, CPE*, CPS*, CAX* (fully integrated 2D quadrilaterals written as
+           4R, with a warning: they do not exist in the explicit element library); SPH particles: PC3D\\
+Sections & \code{*Elset} and \code{*Solid Section} per material (thickness of the planar parts)\\
+Orientations & ply axes as a \code{*Distribution} of element orientations (\code{*Orientation})\\
+Materials & density, elasticity (isotropic, engineering constants, Neo-Hooke, Mooney-Rivlin, Yeoh, Arruda-Boyce,
+            Ogden), plasticity (table, Johnson-Cook with thermal softening), rate (Johnson-Cook, Cowper-Symonds),
+            specific heat and inelastic heat fraction, Us-Up EOS, damage initiation (Johnson-Cook, ductile, maximum
+            principal stress, Hashin) with element deletion; user materials (\code{*User Material}, \code{*Depvar}
+            with the deletion variable); other models reported\\
+Amplitudes, initial conditions & \code{*Amplitude} (tabulated; expressions sampled), \code{*Initial Conditions}
+                                 velocity and temperature\\
+Step & \code{*Step, nlgeom=YES}, \code{*Dynamic, Explicit} (scale factor = time-step factor, \code{adiabatic} when
+       plastic heating is on), \code{*Bulk Viscosity} $b_1$, $b_2$\\
+Axis (axisymmetric) & node set \code{AXIS} of the nodes at $r = 0$ with \code{XSYMM} (radial displacement blocked, done
+                      automatically by Cobra)\\
+Conditions and loads & \code{*Boundary} (ENCASTRE, PINNED, XSYMM\ldots, \code{type=VELOCITY} with amplitude),
+                       \code{*Cload}, \code{*Dsload} (pressure on element-based surfaces), \code{*Dload GRAV}\\
+Interactions & \code{*Tie} (exterior faces of the two parts); contact (\code{*Contact} with \code{*Contact
+               Inclusions} of the pairs, or ALL EXTERIOR for the general contact; \code{*Surface Interaction} with
+               \code{*Friction}); cohesive interfaces (\code{*Surface Interaction} with \code{*Cohesive Behavior},
+               \code{*Damage Initiation} MAXS / QUADS, \code{*Damage Evolution} ENERGY BK, \code{*Contact Pair})\\
+Outputs & field output at the frames of the case; history output of the energies\\
+\bottomrule
+\end{longtable}
+
+\begin{note}[Axisymmetric export]
+In an axisymmetric export, forces, masses and energies are those of the full 360$^\circ$ body, as in Cobra. Programs
+that need an explicit axis of revolution find it through the node set \code{AXIS}; the axis itself is not an
+element.
+\end{note}
+
+The export is read back by the import in the test suite (\file{test\_inp\_export.py}): nodes, elements, conditions,
+materials, orientations, ties and cohesive interfaces survive the round trip in both unit systems.

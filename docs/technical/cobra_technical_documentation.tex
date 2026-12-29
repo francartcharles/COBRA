@@ -1,0 +1,152 @@
+% Cobra - technical documentation
+% Build: python reference.py && python routines.py && latexmk -pdf cobra_technical_documentation.tex
+\documentclass[11pt,a4paper,openany]{report}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm,headheight=14pt]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[most]{tcolorbox}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}{../../python/cobra/gui/help_img/}}
+
+% ---------------------------------------------------------------- code
+\definecolor{codebg}{HTML}{F4F4F4}
+\definecolor{codeframe}{HTML}{BBBBBB}
+\lstset{basicstyle=\ttfamily\footnotesize, backgroundcolor=\color{codebg}, frame=single, rulecolor=\color{codeframe},
+        breaklines=true, breakatwhitespace=false, columns=fullflexible, keepspaces=true, showstringspaces=false,
+        xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt, upquote=true,
+        literate={ε}{{$\varepsilon$}}1 {σ}{{$\sigma$}}1 {→}{{$\to$}}1 {—}{{---}}1 {×}{{$\times$}}1
+                 {≥}{{$\geq$}}1 {≤}{{$\leq$}}1 {Δ}{{$\Delta$}}1 {θ}{{$\theta$}}1 {ψ}{{$\psi$}}1 {λ}{{$\lambda$}}1
+                 {μ}{{$\mu$}}1 {ρ}{{$\rho$}}1 {ν}{{$\nu$}}1 {°}{{$^\circ$}}1}
+\lstdefinelanguage{F90}[95]{Fortran}{morekeywords={pure,elemental,associate,contains,allocatable,intent,
+        select,case,cycle,exit,do,while,where,elsewhere,omp}, sensitive=false, morecomment=[l]{!}}
+\lstnewenvironment{fortran}{\lstset{language=F90}}{}
+\lstnewenvironment{pycode}{\lstset{language=Python}}{}
+\DeclareRobustCommand{\brkus}{\renewcommand{\_}{\textunderscore\allowbreak}}
+\DeclareRobustCommand{\code}[1]{{\brkus\texttt{\small #1}}}
+\DeclareRobustCommand{\file}[1]{{\brkus\texttt{\small #1}}}
+\DeclareRobustCommand{\src}[2]{{\brkus\texttt{\small #1::\allowbreak#2}}}
+\setlength{\emergencystretch}{3em}
+% one-argument forms with raw underscores (detokenized)
+\newcommand{\srcx}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\filex}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\varx}[1]{\texttt{\small\detokenize{#1}}}
+\newcommand{\codex}[1]{\texttt{\small\detokenize{#1}}}
+
+% ---------------------------------------------------------------- boxes
+\newtcolorbox{codewarning}[1][Warning from the code itself]{colback=yellow!6, colframe=yellow!50!black!40,
+  boxrule=0.4pt, arc=1mm, fonttitle=\bfseries, coltitle=black, title={#1}, attach title to upper={\par}}
+\newtcolorbox{caution}[1][Point to check]{colback=orange!5, colframe=orange!60!black!50, boxrule=0.4pt, arc=1mm,
+  fonttitle=\bfseries, coltitle=black, title={#1}, attach title to upper={\par}}
+\newtcolorbox{note}[1][Note]{colback=blue!3, colframe=blue!40!black!40, boxrule=0.4pt, arc=1mm,
+  fonttitle=\bfseries, coltitle=black, title={#1}, attach title to upper={\par}}
+
+% ---------------------------------------------------------------- layout
+\titleformat{\chapter}[hang]{\normalfont\huge\bfseries}{\thechapter.}{0.6em}{}
+\titlespacing*{\chapter}{0pt}{40pt}{30pt}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\chaptermark}[1]{\markboth{\thechapter.\ #1}{}}
+\fancyhead[L]{\small\nouppercase{\leftmark}}
+\fancyhead[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small\thepage}\renewcommand{\headrulewidth}{0pt}}
+\setlist{itemsep=2pt, topsep=4pt}
+\numberwithin{equation}{chapter}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\captionsetup{font=small, labelfont=bf}
+\renewcommand{\arraystretch}{1.15}
+
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\ten}[1]{\bm{#1}}
+\newcommand{\tr}{\operatorname{tr}}
+\newcommand{\dev}{\operatorname{dev}}
+\newcommand{\sym}{\operatorname{sym}}
+\newcommand{\skw}{\operatorname{skew}}
+
+\begin{document}
+
+% ---------------------------------------------------------------- title page
+\begin{titlepage}
+\centering
+\vspace*{4cm}
+{\Large User and technical documentation --- COBRA\par}
+\vspace{0.6cm}
+{\normalsize Explicit finite element solver for fast dynamics:\\ user guide, theory manual, pre- and
+post-processing, reference and verification\par}
+\vspace{0.8cm}
+{\LARGE\bfseries Version 2.0\par}
+\vspace{1.6cm}
+\includegraphics[width=4.2cm]{cobra_logo.png}\par
+\vspace{1.4cm}
+{\small Document generated from a full reading of the source code;\\ reference tables generated from the code
+itself\par}
+\vspace{0.3cm}
+{\small Edition v2.0 --- December 2026\par}
+\end{titlepage}
+
+\pagenumbering{roman}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\input{chapters/00_foreword}
+
+\part{User guide}\label{part:userguide}
+\input{chapters/U1_installation}
+\input{chapters/U2_tutorial}
+\input{chapters/U3_gui}
+\input{chapters/U4_workflows}
+\input{chapters/U5_scripting}
+
+\part{Theory manual}\label{part:theory}
+\input{chapters/01_architecture}
+\input{chapters/02_time_integration}
+\input{chapters/03_elements}
+\input{chapters/04_material_framework}
+\input{chapters/05_elasticity_eos}
+\input{chapters/06_plasticity}
+\input{chapters/07_failure}
+\input{chapters/08_vumat}
+\input{chapters/09_interactions}
+\input{chapters/10_conditions_loads}
+\input{chapters/11_phasefield}
+\input{chapters/12_sph}
+\input{chapters/13_outputs_restart}
+
+\part{Pre- and post-processing}\label{part:prepost}
+\input{chapters/14_preprocessing}
+\input{chapters/15_postprocessing}
+\input{chapters/16_material_test}
+\input{chapters/17_interface}
+
+\part{Reference}\label{part:reference}
+\input{chapters/R1_materials}
+\input{chapters/R2_library}
+\input{chapters/R3_case}
+\input{chapters/R4_files_env}
+\input{chapters/R5_inp}
+
+\part{Verification}\label{part:verification}
+\input{chapters/V1_verification}
+
+\appendix
+\input{chapters/A_limitations}
+\input{chapters/B_files}
+
+\end{document}

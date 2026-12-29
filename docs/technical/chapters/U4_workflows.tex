@@ -1,0 +1,262 @@
+\chapter{Modelling guide: workflows and good practice}
+\label{ch:workflows}
+
+This chapter gives step-by-step procedures for the usual studies and the advice that goes with them. Each procedure
+refers to the interface chapter for the details of the dialogs and to the theory chapters for the methods.
+
+\section{Projectile impact on a plate (3D)}
+\label{sec:wf:impact}
+
+\begin{enumerate}
+  \item \textbf{Geometry.} Projectile: sketch of its half profile revolved by 90$^\circ$ (quarter model) or
+        360$^\circ$; plate: rectangle extruded, or quarter plate if the problem has two symmetry planes. CAD
+        files can be imported instead (Section~\ref{sec:wf:cad}).
+  \item \textbf{Mesh.} Element size in the impact zone such that the crater or plug is described by at least 5--10
+        elements across; a coarser mesh far away (partitions and seeds, or separate parts tied together). C3D8R with
+        viscous hourglass for the impact zone; hybrid mesh for revolved parts whose profile touches the axis. Check
+        the time step and the quality with \emph{Analyze mesh}: one tiny element slows down the whole job.
+  \item \textbf{Materials.} From the library (Johnson-Cook metals with failure and Mie-Grüneisen EOS, JH-2
+        ceramics\ldots) or typed; test them on one element. Every failure model needs a maximum erosion strain
+        $\varepsilon_\text{max}$; with damage evolution, give a fracture energy per unit area $G_c$ to make the
+        dissipation independent of the mesh.
+  \item \textbf{Assembly.} \emph{Snap} the projectile onto the plate, then \emph{Put A at d from B} to leave a small
+        gap (no initial overlap); \emph{Check} interpenetrations.
+  \item \textbf{Interactions.} One contact pair projectile/plate (hard, finer mesh as slave, symmetric if the meshes
+        are similar) or a general contact; self-contact of the plate if petals or fragments may fold. Friction
+        0.1--0.3 if relevant.
+  \item \textbf{Conditions.} Symmetry planes; plate clamped on its outer edge (encastre on a cylinder or box
+        selection); initial velocity of the projectile on the part.
+  \item \textbf{Job.} End time: a few transits of the projectile through the plate plus the residual flight;
+        50--200 frames; restart files every few tenths of the duration for long jobs.
+  \item \textbf{Results.} Residual velocity: X/Y curve of V3 (mean) on the projectile set against time; energy
+        balance; eroded elements (STATUS); plug and petals with the value filter.
+\end{enumerate}
+
+\begin{note}[Symmetry planes and contact]
+A contact search near a symmetry plane must not lose the nodes of the plane: the contact detection uses a tolerance
+(points located exactly on a facet of the symmetry plane or on the corner of two symmetry planes are found inside the
+master elements). An artefact at the corner of two symmetry planes (stress concentration beside the contact) usually
+comes from an initial overlap or from a contact without \emph{Adjust initial overlaps}; check the assembly and the
+contact options.
+\end{note}
+
+\section{Composite laminate with cohesive interfaces (delamination)}
+\label{sec:wf:laminate}
+
+\begin{enumerate}
+  \item \textbf{Ply.} Sketch the plate outline and extrude it by the thickness of one ply (one or two elements
+        through the thickness). Material: orthotropic or transversely isotropic (library: carbon / epoxy, glass /
+        epoxy, aramid with Hashin failure) or a user material.
+  \item \textbf{Laminate.} \emph{Composite laminate from a part\ldots}: stacking axis, 0$^\circ$ direction, lay-up
+        (e.g. \code{[0/90]4s}), interfaces \emph{one part per ply + cohesive interfaces} with the cohesive law, ply
+        axes global (flat plate) or local (curved shell). Check the axes with \emph{Show material axes at the
+        nodes}.
+  \item \textbf{Hourglass.} One element per ply through the thickness: \emph{enhanced} hourglass control (exact
+        bending) or full integration (C3D8, at least 2--4 elements through the thickness for bending).
+  \item \textbf{Cohesive law.} Stiffness $K \approx E_3/t_i$ with $t_i$ the thickness of the resin-rich layer (1--5\,\%
+        of a ply), or the advanced option \emph{Stiffness from the adjacent elements}; strengths $t_n^0$,
+        $t_s^0$, $t_t^0$ and energies $G_{Ic}$, $G_{IIc}$ of the resin; BK exponent; \emph{Hard} compression if the
+        interfaces must not interpenetrate under the impact; pressure sensitivity $\mu_p = 0.2$--0.5 so that strongly
+        compressed interfaces do not fail in shear. The values can be pasted from an \file{.inp}
+        \code{*Surface Interaction} block.
+  \item \textbf{Time step.} The springs enter the critical step; the log prints the ``spring critical step''. If the
+        energy balance drifts on the interfaces while that step is close to the element step, tick \emph{Combine the
+        cohesive spring step with the element step}.
+  \item \textbf{Results.} CSDMG with \emph{show interface surfaces only} (one interface at a time from the list);
+        columns \code{cohesive} and \code{cohesive\_failed} of the energy balance.
+\end{enumerate}
+
+\begin{caution}[All the interfaces delaminate instead of one spall plane]
+With a linear softening law, the separation at failure is $\delta_f = 2G_c/t^0$. For a resin with
+$G_{Ic} = 300$~J/m$^2$ and a low strength $t_n^0$, $\delta_f$ can reach hundreds of micrometres while the initiation
+separation $\delta_0 = t_n^0/K_{nn}$ is a few micrometres: the law is then extremely ductile, every interface crossed
+by the tensile wave initiates damage (CSDMG $> 0$ everywhere) but none actually opens, and the colour map suggests a
+multiple delamination. Look at the opening (COPEN) and at \code{cohesive\_failed} rather than at CSDMG alone; check
+$\delta_f/\delta_0$, the strength (rate effects: \emph{Rate-dependent strengths}) and the energy of the law. A user
+material whose through-thickness stiffness is wrong in compression (for instance an EOS written in a form that
+cancels the elastic term) can also make every interface fail at the first wave: compare with a built-in orthotropic
+material before incriminating the interfaces.
+\end{caution}
+
+\section{3D model converted into an axisymmetric model}
+\label{sec:wf:axi}
+
+A body of revolution loaded along its axis runs much faster as a 2D axisymmetric model (CAX elements). \emph{File
+$\blacktriangleright$ Convert to 2D axisymmetric\ldots} (3D models) builds a new, unsaved case:
+\begin{enumerate}
+  \item Choose the \emph{Axis of revolution} (X, Y, Z or a vector) and its point, or tick \emph{Locate the axis from
+        the geometry}: for a model all around the axis, centre of the bounding box; for a sector model (quarter,
+        half), vertex of the sector --- the candidate that makes the outer radius the most constant with the angle.
+  \item \emph{Remove the overlaps between the sections of the parts} (ticked by default) and the \emph{Element size}
+        (0 = size of the 3D elements).
+  \item Read the list of the conversions shown before the new case opens.
+\end{enumerate}
+What the conversion does (Chapter~\ref{ch:preprocessing}):
+\begin{itemize}
+  \item A part built from a sketch revolved about the same axis keeps its exact profile and its mesh settings. Any
+        other part (generator, extrusion, CAD, imported mesh) is cut by 36 meridian half-planes and the section of
+        \textbf{median area} is kept: a radial hole, a flat or bolt holes present on a minority of the angles do not
+        cut the profile; the section is simplified and meshed freely. A part whose section varies with the angle is
+        reported as not axisymmetric.
+  \item Overlaps between the sections of neighbouring parts (faceting of the 3D surfaces, interference in the CAD)
+        are removed by polygon difference: the larger part keeps its outline, the smaller loses the common region,
+        both touch along a common boundary; an overlap deeper than the element size is reported. A part more than
+        half inside another (insert, press fit) is left as it is and reported. A part that cannot be meshed is listed
+        without blocking the opening of the converted case.
+  \item Symmetry planes containing the axis are dropped (automatic in axisymmetry), planes normal to the axis, boxes
+        and cylinders are mapped to $(r, z)$, components normal to the axis are dropped.
+  \item A 3D model covering a sector of angle $D$ gives the full 360$^\circ$ body: the \textbf{concentrated forces are
+        multiplied by $2\pi/D$} (forces per node converted into total forces); pressures, velocities and material
+        parameters are unchanged; energies, forces and reactions of the results are those of the full body (divide
+        by $2\pi/D$ to compare with the sector).
+\end{itemize}
+In the axisymmetric model $x$ is the radius ($\geq 0$) and $y$ the axis; the axis is drawn as an orange dash-dot line
+on the model and the results, and the nodes on the axis get a radial condition automatically.
+
+\section{CAD geometry: import and meshing}
+\label{sec:wf:cad}
+
+\begin{enumerate}
+  \item \emph{Import files\ldots} the STEP / IGES / BREP file (Gmsh must be installed), scale factor 0.001 for a CAD
+        in millimetres. The part appears as a geometry with its exact volume.
+  \item In the Mesh tab choose the \emph{CAD mesh}: free tetrahedra (any shape), swept hexahedra (extruded or revolved
+        volumes: better elements, larger time step) or Cartesian grid; the mesh size; \emph{Mesh selected parts}.
+  \item If Gmsh fails, the fallback strategies are tried automatically (status bar). If all fail: simplify the CAD
+        (remove tiny faces and fillets, heal the shape in the CAD tool), or export a surface (STL) and use the batch
+        meshing or the remeshing of imported meshes.
+\end{enumerate}
+
+\section{User material (VUMAT)}
+\label{sec:wf:vumat}
+
+\begin{enumerate}
+  \item New material, family \emph{User (VUMAT)}; choose the source file; \emph{Scan} detects the PROPS and SDVs.
+  \item Units of the VUMAT (SI or mm-t-s-MPa: coordinates, characteristic length, stresses, density and energies are
+        converted at each call); PROPS; NSTATEV; the deletion SDV (element deleted when it becomes 0); the SDVs shown
+        as PEEQ and damage; $E$, $\nu$ for the time step and the hourglass --- or, for an anisotropic material, the
+        \emph{orthotropic reference stiffness} (critical step on the largest Christoffel wave speed, enhanced
+        hourglass in the material axes).
+  \item \emph{Check PROPS}, then \emph{Test on one element (tension)}: details of the first calls (inputs, outputs, all
+        the SDVs).
+  \item Run. The solver linked with the VUMAT is compiled in \file{build\_vumat/} with the compiler of \file{build/}
+        (incremental; under Windows the oneAPI environment is loaded automatically). Several VUMAT files can be used
+        in one job (one per material, or one file for several materials distinguished by \code{cmname}): a dispatcher
+        is generated and homonymous routines and COMMON blocks are renamed.
+  \item Diagnostics: \emph{Debug build} (stops on the faulty line of the \file{.for} file, reports an SDV written
+        beyond NSTATEV), \code{COBRA\_VUMAT\_TRACE=<element>[,<calls>]} to trace one element in a full job; when the
+        time step collapses, the log gives the critical element, its $V/V_0$, $l_e$, $c$ and the SDVs that varied
+        most.
+\end{enumerate}
+Conventions (Chapter~\ref{ch:vumat}): arrays (nblock, components), order 11, 22, 33, 12, 23, 31, tensor shear strains,
+stresses in the corotational frame (Hughes-Winget), \code{stateNew} initialised with \code{stateOld}, first call at
+$t = 0$ and $\Delta t = 0$, \code{charLength} = cube root of the current volume, $\ten F$ and $\ten U$ provided.
+User subroutines are never embedded in a self-contained case unless asked.
+
+\section{Importing an existing keyword (.inp) model}
+\label{sec:wf:inp}
+
+\emph{Import files\ldots} with an assembly \file{.inp}: one part per instance (split by material when the sections
+use several), node and element sets, orientations; with the import options, the interactions (tie, contact pairs,
+general contact, cohesive behaviour), the boundary and initial conditions, loads and amplitudes, and the compatible
+materials (user materials prefilled). Scale factor 0.001 for a model in mm-t-s-MPa (properties converted). Read the
+report of what was not imported (shells, multi-ply sections in the same elements, node-based orientations) and check
+the materials. The supported keywords are listed in Chapter~\ref{ch:inp}. The reverse operation, \emph{File
+$\blacktriangleright$ Export the meshed model (.inp)\ldots}, writes the assembled meshed model for explicit dynamics.
+
+\section{Long jobs: restart, queue, console}
+\label{sec:wf:long}
+
+\begin{itemize}
+  \item Tick \emph{Write restart files} and give an interval: a job killed by the system can be continued from its
+        last restart file (\emph{Continue simulation\ldots}, or \code{cobra\_job.py -{}-continue}). A run stopped at
+        $T/2$ and continued to $T$ gives the same result as the direct run.
+  \item Queue several variants (\emph{Add current case\ldots} after each change) and let them run overnight.
+  \item Run on a remote machine without display: save the case (self-contained if it uses external files), copy it,
+        and run \code{python cobra\_job.py case.cobra.json -t 32 -{}-restart-dt 5e-5} (Chapter~\ref{ch:scripting});
+        open the job folder in the interface afterwards (\emph{File $\blacktriangleright$ Load results\ldots}).
+  \item Reduce the outputs: fewer fields (Job tab), sets with their own fine output for the quantities to follow.
+\end{itemize}
+
+\section{Fracture of brittle materials: phase-field, node splitting, SPH}
+\label{sec:wf:fracture}
+
+\begin{itemize}
+  \item \textbf{Erosion} (default): simplest, but mass is lost and the dissipated energy scales with the element
+        size (regularise with $G_c$).
+  \item \textbf{Phase-field} (part option): regularised crack of width $\sim l$; mesh $\leq l/2$ in the crack region;
+        PF-CZM for quasi-brittle materials (peak strength $f_t$ and energy $G_f$ independent of $l$), Weibull
+        strengths for size effects; local remeshing for discrete cracks without loss of matter; insertion on
+        non-local principal stress with cohesive lips for very brittle ceramics (Chapter~\ref{ch:phasefield}).
+        Crack speed in the Results tab.
+  \item \textbf{Node splitting} (C3D8 and fully integrated quadrilaterals): cracks along the element faces, mass
+        conserved, optional cohesive release $G_f$.
+  \item \textbf{SPH} for fragmentation and debris: part formulation SPH, or conversion of the eroded elements to
+        particles (mass conserved); failed particles with a compaction pressure and a granular strength for
+        comminuted ceramics (Chapter~\ref{ch:sph}).
+\end{itemize}
+
+\section{X/Y curves: force--displacement and other cross-plots}
+\label{sec:wf:xy}
+
+\emph{X/Y curves\ldots} plots any quantity against any other: X and Y are each a source --- time, a field on a set
+(mean, min, max, sum; field frames or set output), a field on one node / element (number typed or taken from the
+probe), or an energy --- with a scale factor ($-1$ to change the sign, $10^3$ for mm, $10^{-6}$ for MPa). When X and Y
+have different time points, X is interpolated linearly at the times of Y (points outside the time range of X dropped).
+Several curves can be superimposed and exported (time, X, Y per curve). Force--displacement: X = U3 (mean) on the
+node set of the loaded face; Y = sum of CF3 (contact forces) on the impacted nodes, or a mean stress on an element set
+times its area.
+
+\section{2D planar and axisymmetric models}
+\label{sec:wf:2d}
+
+Choose the model type at start-up (or \emph{File $\blacktriangleright$ New case}). Geometry: rectangle generator, 2D
+sketch (the profile itself is meshed), or \file{.inp} import of CPE / CPS / CAX elements (thickness of the section
+and plane-stress type read). Plane strain (CPE) for thick or long structures; plane stress (CPS, thickness of the part
+followed through $\varepsilon_{33}$) for thin plates loaded in their plane; axisymmetric (CAX, $x$ = radius) for
+bodies of revolution: masses, forces, energies and reactions are those of the full 360$^\circ$ body. Contact, tie,
+cohesive interfaces, pressures, conditions, sets, phase-field and user materials work as in 3D. Not available in 2D:
+SPH, CAD geometries, laminates.
+
+\section{Good practice and troubleshooting}
+\label{sec:wf:troubleshooting}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Troubleshooting.}\\
+\toprule
+Symptom & What to do\\
+\midrule\endfirsthead
+\toprule
+Symptom & What to do\\
+\midrule\endhead
+\bottomrule\endfoot
+The job stops with a small time step & look at the critical element in the log (geometry or material?); distortion
+       control, geometric erosion, $\varepsilon_\text{max}$, mesh quality, moduli of the user material\\
+Elements turn inside out (negative volume) & distortion control $r = 0.1$, viscous hourglass, finer mesh, smaller
+       time-step factor\\
+Large hourglass energy ($> 10$\,\%) & enhanced control, finer mesh, or C3D8\\
+Parts go through each other & contact missing or disabled; slave on the coarse mesh; very thin parts (one element):
+       penalty contact or more elements\\
+Oscillations behind a wave & bulk viscosity $b_1$, smooth loading ramps\\
+Energy created after erosion & check the warnings on deeply penetrated nodes; geometric erosion; smaller time-step
+       factor\\
+Abnormal nodal velocities & the log reports the nodes beyond 10 times the reference velocity
+       (\code{COBRA\_VFAC}) with the origin of the impulse\\
+Material test differs from theory & units (Pa, kg/m$^3$), table measures, EOS bulk modulus against the elastic
+       modulus; recompile the solver after an update\\
+Solver missing or too old & delete \file{build} and \file{build\_vumat} and recompile after every update of the
+       Fortran sources\\
+A file of the case is missing & locate it at opening, or save the case as self-contained\\
+Gmsh fails on a CAD file & fallback strategies are automatic; otherwise simplify the CAD or use a surface\\
+\end{longtable}
+}
+
+General advice:
+\begin{itemize}
+  \item Start with a coarse mesh and a short end time; check the energy balance and the time step, then refine.
+  \item Keep the element size uniform where waves travel; avoid isolated small elements (they set the time step).
+  \item Prefer amplitude ramps to steps; start prescribed velocities at 0.
+  \item Use the material test on one element for every new parameter set.
+  \item Disable rather than delete when comparing variants; queue the variants.
+  \item Save self-contained cases to archive a study.
+\end{itemize}

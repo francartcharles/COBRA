@@ -1,0 +1,90 @@
+\chapter{Smoothed Particle Hydrodynamics}
+\label{ch:sph}
+
+A part with the SPH formulation is made of particles (each element of its mesh is replaced by $k^3$ particles);
+particles are also created from the eroded elements of parts that request it. \filex{cobra_sph.f90} implements a solid,
+Lagrangian SPH: each particle is a node of the model (mass $m = \rho_0V_0$, velocity, boundary conditions, contact as a
+slave node) and an ``element'' of an SPH block (stress, state variables, built-in law or VUMAT).
+
+\section{Kernel}
+
+Cubic spline of support $2h$ (\srcx{kernel}, lines 42--57), $q = r/h$:
+\begin{equation}
+W(r, h) = \frac{1}{\pi h^3}\begin{cases}
+1 - \tfrac32q^2 + \tfrac34q^3 & 0 \le q < 1,\\
+\tfrac14(2 - q)^3 & 1 \le q < 2,\\
+0 & q \ge 2,
+\end{cases}
+\qquad \nabla_iW_{ij} = \frac{\partial W}{\partial r}\,\frac{\bm x_i - \bm x_j}{r}.
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{sph_kernel.png}
+\caption{Cubic spline kernel and its derivative (left); neighbours of a particle within the support $2h$ (right).}
+\end{figure}
+
+\section{Kinematics and constitutive update}
+
+\paragraph{Corrected velocity gradient} (Randles-Libersky; \srcx{grad_pass}, lines 568--627):
+\begin{equation}
+\bm L_i = \Big[\sum_j V_j(\bm v_j - \bm v_i)\otimes\nabla_iW_{ij}\Big]\cdot\bm B_i, \qquad
+\bm B_i = \Big[\sum_j V_j(\bm x_j - \bm x_i)\otimes\nabla_iW_{ij}\Big]^{-T},
+\end{equation}
+exact for a linear velocity field. When the neighbourhood is deficient (fragments, isolated particles, very different
+sizes), the correction is blended with the identity according to the conditioning $\kappa = |\bm G||\bm G^{-1}|/3$
+(1 for a complete neighbourhood; raw form beyond \varx{KAP_MAX} $= 10$); the same matrix is used for the forces, so that
+the power of the internal forces equals the power of the stresses.
+
+\paragraph{Update.} Strain increment, Hughes-Winget rotation and constitutive law by packets as for the elements; the
+volume follows the continuity equation, with the increment of a step bounded, and the smoothing length the volume:
+\begin{equation}
+J \leftarrow J\exp\!\big(\min(\max(\operatorname{tr}\bm D\,\Delta t, -0.2), 0.2)\big), \qquad \rho = \rho_0/J, \qquad
+h = h_0\,\min\!\big(\max(J^{1/3}, 0.5), 2\big).
+\end{equation}
+For a failed particle with a residual behaviour (debris), the volume is also bounded,
+$J \le \max(4, J_\text{ref})$ (\varx{JFAIL_MAX}): an expanded debris particle carries no stress
+($p = 0$ for $J > J_\text{ref}$), but its volume $V_j$ enters the velocity gradients and the forces of its neighbours.
+Without the bound, a particle moving away from a deficient neighbourhood inflates their divergence, their volume grows in
+turn and the volume of a cluster of debris diverges exponentially ($\rho \to 0$, $c \to \infty$, collapse of the time
+step). The wave speed of a debris particle is computed with $\max(\rho, \rho_0)$.
+
+\section{Forces and artificial viscosity}
+
+Symmetric form, which conserves momentum (\srcx{force_pass}, lines 642--684):
+\begin{equation}
+m_i\bm a_i = \sum_j\Big[V_iV_j(\bm\sigma_i + \bm\sigma_j) - m_im_j\Pi_{ij}\bm I\Big]\cdot\nabla_iW_{ij},
+\end{equation}
+with the Monaghan artificial viscosity, active in approach only ($\bm v_{ij}\cdot\bm x_{ij} < 0$):
+\begin{equation}
+\mu_{ij} = \frac{\bar h_{ij}\,\bm v_{ij}\cdot\bm x_{ij}}{r_{ij}^2 + 0.01\bar h_{ij}^2}, \qquad
+\Pi_{ij} = \frac{-\alpha\,\bar c_{ij}\,\mu_{ij} + \beta\,\mu_{ij}^2}{\bar\rho_{ij}} ,
+\end{equation}
+(bars: averages of the two particles). Its dissipated energy is accumulated in the bulk-viscosity energy. Two failed
+particles moving apart do not interact (fragments separate freely). Mirror (``ghost'') particles enforce the symmetry
+planes.
+
+\paragraph{Time step} (line 382): $\Delta t_i = 0.5\,h_i/(c_i + |\bm v_i|)$.
+
+\section{Failure and particles created by erosion}
+
+A failed particle (material failure, VUMAT deletion, geometric erosion) no longer transmits stress but keeps its mass,
+its velocity, the artificial viscosity (shock, non-interpenetration) and the contact: fragments do not disappear.
+Optionally (residual particle) it keeps a compaction pressure and a granular strength computed from the stress at
+failure (\srcx{sph_residual}, \srcx{residual_stress}). When an eroded element is converted into particles
+(\srcx{cobra_solver.f90::spawn_particles}), its mass is removed from its nodes and given to the particles, which inherit
+its velocity and, for a material failure or a deletion requested by the VUMAT (deletion SDV), its stress at
+failure (the stress of the step of the deletion): the pressure of a residual particle is continuous at the conversion.
+
+\section{Limitations, assumptions and points to verify}
+
+\begin{itemize}
+\item Particles interact by the kernel within their block (part) only; between parts the particle-particle contact of
+  chapter~\ref{ch:contact} is used.
+\item The smoothing length follows $J^{1/3}$ clipped to $[0.5, 2]\,h_0$: very large expansions lose neighbours.
+\item Debris with a compaction pressure: volume bounded to $\max(4, J_\text{ref})$; the voids opened beyond 4 times the
+  initial volume close without delay of the pressure build-up.
+\item The kernel correction is blended with the identity for deficient neighbourhoods: the gradient is then no longer
+  exact for linear fields (free surfaces, fragments).
+\item No tensile-instability correction is mentioned in the code; failed particles do not carry tension.
+\end{itemize}

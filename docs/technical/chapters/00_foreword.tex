@@ -1,0 +1,81 @@
+\chapter*{Foreword}
+\addcontentsline{toc}{chapter}{Foreword}
+\markboth{FOREWORD}{}
+
+\section*{Purpose of this document}
+
+This document is the complete documentation of \textbf{Cobra}, an explicit finite element solver for fast dynamics
+(impact, penetration, perforation, fragmentation, delamination) made of a Fortran computation engine (\file{src/},
+about 19\,000 lines in 30 files, OpenMP) and of a Python pre- and post-processing layer with a Qt graphical interface
+(\file{python/cobra/}, about 50\,000 lines). It is organised in five parts:
+\begin{description}
+  \item[Part~\ref{part:userguide} --- User guide.] Installation, a complete tutorial (Taylor bar), the reference of
+        the graphical interface tab by tab, step-by-step workflows for the usual studies (impact, laminates with
+        delamination, conversion to axisymmetry, CAD, user materials, imported models, long jobs, fracture), the
+        console mode, the journal and the Python API.
+  \item[Part~\ref{part:theory} --- Theory manual.] The equations \emph{as implemented}: architecture and data flow,
+        explicit time integration, elements, material framework, elasticity and equations of state, plasticity,
+        failure and damage, user materials, contact, tie and cohesive interfaces, loads and rigid bodies,
+        phase-field fracture and remeshing, SPH, outputs and restart.
+  \item[Part~\ref{part:prepost} --- Pre- and post-processing.] The case and its conversion into a solver model,
+        meshing, laminates, axisymmetric conversion, \file{.inp} export, result fields, histories, X/Y curves, crack
+        speed, the single-element material test and the architecture of the interface.
+  \item[Part~\ref{part:reference} --- Reference.] Generated from the code: every material model with all its
+        parameters, units and defaults; the material library with its sources; the case file format and the
+        defaults of every section; the files of a job, the environment variables and the solver messages; the
+        keywords supported by the \file{.inp} import and export.
+  \item[Part~\ref{part:verification} --- Verification.] Benchmarks with exact or reference answers, the Taylor bar,
+        performance figures and the catalogue of the test suite with its status for this edition.
+\end{description}
+A new user reads Chapters~\ref{ch:install} and~\ref{ch:tutorial}, then uses Chapters~\ref{ch:gui}
+and~\ref{ch:workflows} as a manual; the theory chapters are the reference for what the solver actually computes; the
+reference part answers ``which parameter, which unit, which default''.
+
+\section*{Writing method and level of equation detail}
+
+The theory and pre- and post-processing parts were produced by reading the source code of the solver (\file{src/*.f90}) and of the Python package
+(\file{python/cobra/}) and by formalizing, for each module, the equations \emph{as they are actually implemented} ---
+using the variable names of the source code whenever that aids traceability --- together with a brief physical
+justification. It is therefore not a theoretical manual that would re-derive each method from the fundamental
+equations of continuum mechanics: it is a verification documentation, whose displayed equations must be traceable,
+term for term, in the file and routine cited next to them.
+
+Each technical section is accordingly accompanied by an explicit reference to the source file and routine
+(\src{file.f90}{routine} or \src{module.py}{function}), and code excerpts are reproduced verbatim when they clarify a
+formula. A summary table of file/routine references appears at the end of most chapters.
+
+\section*{On the points of caution flagged throughout this document}
+
+A careful reading of the source code surfaced points that deserve to be stated explicitly rather than passed over in
+silence: simplifying assumptions, numerical safeguards that change the physics in limit cases, default values that
+matter, environment variables that alter the behaviour, and differences between two neighbouring computation paths.
+Every technical chapter therefore ends with a ``Limitations, assumptions and points to check'' section, and a
+consolidated list is given in Appendix~\ref{app:limitations} to serve as a single checklist.
+
+\section*{Conventions}
+
+\begin{itemize}
+  \item SI units throughout (m, kg, s, N, Pa, J, K), as in the code. Stresses are positive in tension; the pressure is
+        $p = -\tr\ten\sigma/3$.
+  \item Vectors and tensors are in bold; Voigt vectors follow the solver order $(11, 22, 33, 12, 23, 31)$ with
+        \emph{tensor} shear components for stresses and \emph{tensor} shear strains in the strain-rate arrays unless
+        stated otherwise.
+  \item Superscripts $n$, $n+\frac12$, $n+1$ denote time levels; $\Delta t$ is the current time step.
+  \item Code references are given as \src{file}{routine}; paths of Fortran files are relative to \file{src/}, paths
+        of Python files relative to \file{python/cobra/}.
+  \item Element names (C3D8R, C3D8, C3D4) are the conventional names of the 8-node reduced-integration hexahedron,
+        8-node fully integrated hexahedron and 4-node tetrahedron.
+  \item Code excerpts are reproduced verbatim (comments included) for direct verification.
+\end{itemize}
+
+\section*{Note on this edition}
+
+This second edition (December 2026) extends the technical documentation of November 2026 with the user guide
+(Part~\ref{part:userguide}), the reference tables generated from the code (Part~\ref{part:reference}) and the
+verification part (Part~\ref{part:verification}). It describes the source code as of December 2026, including the
+most recent additions: advanced cohesive options (stiffness from the adjacent elements, rate-dependent strengths and
+energies), time amplitudes of prescribed velocities, group editing of materials and interactions, the fallback
+strategies of CAD meshing and the import of CAD files as geometry only, the conversion of 3D models into
+axisymmetric models with the display of the axis, the export of the meshed model to an \file{.inp} file, and the
+robustness of the contact at the corners of symmetry planes. The reference tables are regenerated by
+\file{docs/technical/reference.py} at every build, so that they follow the code.

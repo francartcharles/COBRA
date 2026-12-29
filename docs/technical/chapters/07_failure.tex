@@ -1,0 +1,235 @@
+\chapter{Failure, Erosion and Damage Evolution}
+\label{ch:failure}
+
+Failure is represented by \emph{erosion}: an element (all its integration points for a C3D8) that meets the
+criterion of its material carries no more stress, its faces are removed from the contact surfaces (new inner faces
+become outer faces), it is hidden in the results and, optionally, converted into SPH particles that keep its mass and
+velocity. This chapter describes the material criteria (\srcx{cobra_material.f90::mat_criterion} and
+\srcx{mat_failed}), the effective-strain limit $\varepsilon_\text{max}$, the Johnson-Cook damage, the optional damage
+evolution that turns the criterion into an initiation criterion, and the erosion of crushed elements.
+
+\section{When is an element eroded?}
+
+In phase 2 of the element routine (lines 466--476 of \filex{cobra_hex8r.f90}), after the constitutive update:
+
+\begin{lstlisting}
+else if (mat_failed(mat, blk%statev(:, e), blk%stress(:, e), blk%skew)) then
+   if (allocated(blk%ero_st)) then  ! stress at failure (residual SPH particle)
+      blk%ero_st(1:6, e) = real(blk%stress(:, e), sp); blk%ero_st(7, e) = 1
+   end if
+   blk%active(e) = 0; blk%stress(:, e) = 0; nero = nero + 1
+end if
+\end{lstlisting}
+
+\srcx{mat_failed} (lines 465--484) applies, in this order:
+\begin{enumerate}
+\item no failure model: never;
+\item effective strain $\varepsilon_\text{eff} \ge \varepsilon_\text{max}$ (every failure model has this limit; it is
+  mandatory and $> 0$ for the physical criteria, lines 205--206);
+\item VUMAT materials: the deletion state variable has been set to 0 by the subroutine;
+\item with a damage evolution law: evolution damage $D \ge 1 - 10^{-9}$;
+\item otherwise the physical criterion \srcx{mat_criterion}.
+\end{enumerate}
+
+\paragraph{Fully integrated hexahedra (C3D8).} \srcx{cobra_hex8.f90::hex8_chunk} tests the 8 points of the element
+after their update. Two rules are available per part (\code{point\_deletion}, block flag \varx{del_all}):
+\begin{itemize}
+\item \code{first} (default): the element is deleted as soon as one point has failed, like the single point of the
+  C3D8R;
+\item \code{all}: a failed point is deactivated (\code{gp\%active = 0}): its stress is set to zero at every step, its
+  state variables are no longer updated (the results of a VUMAT for that point are discarded), and the element is
+  deleted when its 8 points have failed.
+\end{itemize}
+\begin{lstlisting}
+if (blk%del_all) then  ! failed point: no more stress, frozen state
+   nfp = 0
+   do g = 1, NGP8
+      p = p0 + pp + g
+      if (blk%gp%active(p) /= 0) then
+         if (mat_failed(mat, blk%gp%statev(:, p), blk%gp%stress(:, p), blk%skew)) blk%gp%active(p) = 0
+      end if
+      if (blk%gp%active(p) == 0) then
+         blk%gp%stress(:, p) = 0; nfp = nfp + 1
+      end if
+   end do
+   fail = nfp == NGP8
+\end{lstlisting}
+The second rule is the usual one of other explicit codes for user materials and allows a like-for-like comparison.
+A partly failed element keeps points without stiffness and has no hourglass control: its zero-energy modes are no
+longer restrained, so the energy balance (kinetic energy growing above the energy supplied) must be monitored.
+
+\paragraph{Node splitting.} With \code{point\_deletion = split} (C3D8 and fully integrated quadrilaterals CPE4,
+CPS4, CAX4; block flag \varx{split}) the failure test is unchanged but a failed point is not deactivated and the
+element is not deleted: \srcx{hex8_chunk} / \srcx{el2d_chunk} flag the point (\code{sp\_gp = 2}) and
+\srcx{cobra_remesh.f90::split_check}, called after each step, opens the material at the node next to the point (point
+$g$ lies next to node $g$ in the tables of Gauss points):
+\begin{enumerate}
+\item the pending points are sorted by decreasing priority: share of the points around their node that have failed
+  (a node all of whose points have failed first), then max principal stress $\sigma_1$;
+\item for a point of the list, with $\vect n$ the direction of $\sigma_1$ and $\vect x$ the current position of the
+  node, the active elements around the node (all solid blocks) are split into two groups by the sign of
+  $(\vect x_c - \vect x)\cdot\vect n$, $\vect x_c$ centroid; nothing is done if one group is empty;
+\item shielding: the node is not split if one of these elements has a face (an edge in 2D) all of whose nodes were
+  split with a normal $\vect n_0$ such that $|\vect n\cdot\vect n_0| > 0.7$ (that element is already being unloaded
+  by a free face in that direction: no one-element slab);
+\item otherwise the smaller group takes a copy of the node taken from the reserve of the block (position,
+  displacement, velocity, acceleration, prescribed conditions copied); its share of the nodal mass (lumped masses of
+  its elements) is moved to the copy, so the mass and momentum are conserved exactly; the pressure faces of the
+  moved elements follow; the split normal is stored on both nodes (\varx{rm_nrm});
+\item with $G_f > 0$ (\code{sp\_gf}) the two nodes are linked by a cohesive pair of the local remeshing (tributary
+  area of the opened faces, peak traction $\sigma_1$ bounded by $\sqrt{2G_f k_c}$, linear softening); otherwise the
+  lips are free at once.
+\end{enumerate}
+The point is then consumed (\code{sp\_gp = 1}); a point whose node was created in the same pass waits for the next
+step. The contact faces of the modified blocks are rebuilt (self-contact of the part, \code{"split": \{"contact"\}}),
+and an event of type 2 is written in \file{remesh.bin} (same record as the remeshing, without parent elements). No
+artificial relaxation is applied: the stress around the new free surface is released by the dynamics. The sudden
+release excites the highest frequencies of the mesh; near the stability limit the energy balance then drifts (up to
+25\,\% of the internal energy at a step scale of 0.9 in a bar pulled at both ends), so after each event the step is
+limited to $0.5\,\Delta t_c$ (\code{COBRA\_SPFAC}) until the release has settled. The phase is adaptive
+(\srcx{cobra_solver.f90::split_watch}): the nodes split since its start are watched and it ends when their velocity
+no longer alternates from one step to the next,
+\[
+R = \frac{\sum m\,|\vect v - \vect v_{\text{prev}}|^2}{\sum m\,\big(|\vect v|^2 + |\vect v_{\text{prev}}|^2
+    + (0.05\,v_{\max})^2\big)} < 0.005\ (\code{COBRA\_SPR}),
+\]
+($v_{\max}$ largest speed of the watched nodes during the phase, so that lips at rest end it), at least 20
+(\code{COBRA\_SPN}) and at most 5000 (\code{COBRA\_SPMAX}) steps after the last event; the phase and the watched nodes
+are saved in the restart files. A mode at the highest mesh frequency alternates the sign of the velocity at each step
+($R \approx 2$), a smooth motion gives $R \approx (a\,\Delta t/v)^2/2$. With $G_f > 0$ the work of the lip springs is
+the cohesive energy of the balance (as for the cohesive interfaces) and their stiffness enters the critical step, combined
+with that of the elements, $1/\Delta t^2 = 1/\Delta t_e^2 + 1/\Delta t_s^2$, $\Delta t_s = \min 2\sqrt{m_r/(k_s A)}$
+over the active pairs (\code{COBRA\_LIPDT=0} to ignore it); as the spring stiffness is already bounded by
+$0.4\,m_r/(\Delta t^2 A)$ the step is lowered by about 2\,\% only. Energy drift obtained (glass bars, step scale 0.9,
+with or without $G_f$): at most 2.3\,\% of the largest energy, against 3 to 9\,\% without the reduced step. A
+pre-stretched (extrinsic) start of the lip springs, which would keep the traction continuous at the split, was tried
+and rejected: a spring that is stable for the explicit step is about ten times softer than the material, so its
+pre-stretch stores ten times the elastic energy released and injects it into the model. The cracks follow the element faces (mesh-dependent paths, fragments at least two elements thick); the
+reserve (fraction of the nodes of the part) bounds the number of splits.
+
+With the part option \code{partial\_hourglass} (block flag \varx{hg_part}, written as the value 2 of the deletion rule
+in \file{input.bin}), the partly failed elements receive the viscous Flanagan--Belytschko control of the C3D8R
+(\S\ref{sec:hourglass}), computed with the mid-step geometry and the exact volume gradient $\vect b_a$ of the element:
+\begin{equation}
+\begin{gathered}
+\gamma_a^{(i)} = \Gamma_a^{(i)} - \frac{1}{V}\Big(\sum_c \Gamma_c^{(i)}\vect x_c\Big)\cdot\vect b_a,\qquad
+\vect q^{(i)} = \sum_a \gamma_a^{(i)}\vect v_a,\qquad
+\vect f_a = \sum_{i=1}^4 c_{hg}\,\vect q^{(i)}\gamma_a^{(i)},\\
+c_{hg} = \min\Big(q_v\,\frac{n_f}{8}\,\frac{\rho c V^{2/3}}{4},\ \frac{0.5}{\Delta t\sum_a 1/m_a}\Big)
+\end{gathered}
+\end{equation}
+with $n_f$ the number of failed points and $q_v$ the viscous hourglass coefficient of the part (0.1 when none is
+set). The dissipated power $c_{hg}\sum_i|\vect q^{(i)}|^2$ is counted in the hourglass energy.
+
+In phase 3, an element whose volume falls below $1\,\%$ of its initial volume (\varx{VOL_ERODE}) is eroded if its
+material has a failure model (or if the part is remeshed); otherwise a negative volume stops the computation
+(chapter~\ref{ch:time}). The geometric criteria of \S\ref{sec:geomerosion} are independent of the material.
+
+\section{Physical criteria}
+
+\srcx{mat_criterion} (lines 419--462):
+\begin{center}
+\small
+\begin{tabular}{lp{10.5cm}}
+\toprule
+PEEQ & $\varepsilon_p \ge \varepsilon_\text{crit}$ \\
+Johnson-Cook & accumulated damage $D \ge 1$ (\S\ref{sec:jcdamage}) \\
+damage (JH-2) & $D \ge D_c$ \\
+maximum principal stress & $\sigma_1 \ge \sigma_\text{crit}$, $\sigma_1$ by the trigonometric method for symmetric
+  $3\times3$ matrices (\srcx{max_principal}, lines 393--415) \\
+Hashin (3D) & stresses in the material axes; fibre tension ($\sigma_{11}\ge0$):
+  $(\sigma_{11}/X_T)^2 + (\sigma_{12}^2 + \sigma_{13}^2)/S_L^2 \ge 1$; fibre compression: $(\sigma_{11}/X_C)^2 \ge 1$;
+  matrix tension ($I_2 = \sigma_{22}+\sigma_{33} \ge 0$):
+  $(I_2/Y_T)^2 + (\sigma_{23}^2 - \sigma_{22}\sigma_{33})/S_T^2 + (\sigma_{12}^2+\sigma_{13}^2)/S_L^2 \ge 1$;
+  matrix compression:
+  $\big[(Y_C/2S_T)^2 - 1\big]I_2/Y_C + I_2^2/4S_T^2 + (\sigma_{23}^2 - \sigma_{22}\sigma_{33})/S_T^2 +
+  (\sigma_{12}^2+\sigma_{13}^2)/S_L^2 \ge 1$ \\
+maximum strain & $\varepsilon_\text{max}$ only \\ \bottomrule
+\end{tabular}
+\end{center}
+
+\section{Johnson-Cook damage}
+\label{sec:jcdamage}
+
+With plasticity (lines 840--850 of \filex{cobra_material.f90}) the damage accumulates with the plastic increment:
+\begin{equation}
+D \mathrel{+}= \frac{\Delta\gamma}{\varepsilon_f}, \qquad
+\varepsilon_f = \big[D_1 + D_2\exp(D_3\sigma^*)\big]\big[1 + D_4\ln\dot\varepsilon^*\big]\big[1 + D_5T^*\big],
+\end{equation}
+with the triaxiality $\sigma^* = -p/\sigma_y$, the rate $\dot\varepsilon^* = \max(\Delta\gamma/(\Delta t\,\dot\varepsilon_0), 1)$,
+the homologous temperature $T^*$ clipped to $[0,1]$ and $\varepsilon_f \ge 10^{-6}$.
+
+\begin{caution}[Point to check --- triaxiality normalised by the flow stress]
+The triaxiality uses $\sigma_y$ (the flow stress after the return, equal to the von Mises stress on the yield surface)
+rather than the current von Mises stress. The two coincide during plastic flow, which is the only case where damage
+accumulates ($\Delta\gamma > 0$).
+\end{caution}
+
+Without plasticity (hyperelasticity or elasticity only), \srcx{jc_nonplastic} (lines 640--667) accumulates the same
+damage with the effective strain increment in place of $\Delta\gamma$ and $\sigma^* = -p/q$ of the current stress
+(exponent capped at 700).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{damage_evolution.png}
+\caption{Left: damage evolution after initiation with the three shapes; the dissipated energy per unit volume is
+$G_v$. Right: Johnson-Cook failure strain against triaxiality.}
+\end{figure}
+
+\section{Damage evolution}
+\label{sec:dmgevo}
+
+When a damage evolution law is defined, the failure criterion becomes an \emph{initiation} criterion and the
+stress is progressively degraded (\srcx{mat_update_core}, lines 597--635):
+\begin{enumerate}
+\item the stored (real) stress is converted back to the effective stress, $\bm\sigma_\text{eff} = \bm\sigma/(1-D)$
+  (\srcx{dmg_restore});
+\item the effective law is integrated (\srcx{mat_update_eff});
+\item initiation is tested on the effective state with \srcx{mat_criterion} (state variable 15);
+\item after initiation the energy absorbed by the effective stress is accumulated with positive increments only,
+  $W \mathrel{+}= \max\big(\tfrac12(\bm\sigma_\text{eff}^n + \bm\sigma_\text{eff}^{n+1}):\Delta\bm\varepsilon, 0\big)$;
+\item $D = \max\big(D^n, f(W/W_f)\big)$, $D = 1$ when $W \ge W_f$ (irreversible);
+\item the real stress is $\bm\sigma = (1 - D)\,\bm\sigma_\text{eff}$ (\srcx{dmg_degrade}); option: a compressive mean
+  stress is not degraded.
+\end{enumerate}
+The shape function is (\srcx{dmg_shape}, lines 238--248), with $x = W/W_f$:
+\begin{equation}
+f(x) = x \ (\text{linear}), \qquad f(x) = \frac{1 - e^{-\alpha x}}{1 - e^{-\alpha}} \ (\text{exponential } \alpha > 0,
+\text{ inverse exponential } \alpha < 0),
+\end{equation}
+and $W_f$ is chosen so that the energy dissipated by the degraded stress from initiation to erosion equals the
+volumetric fracture energy $G_v$ (line 221):
+\begin{equation}
+\int_0^{W_f}(1 - D)\,\mathrm dW = G_v \quad\Longrightarrow\quad
+W_f = \frac{G_v}{\int_0^1 (1 - f(x))\,\mathrm dx} = \frac{G_v}{1 - \frac{1}{1 - e^{-\alpha}} + \frac1\alpha}
+\end{equation}
+(\srcx{dmg_area}, lines 228--235; $W_f = 2G_v$ for the linear law).
+
+\section{Limitations, assumptions and points to verify}
+
+\begin{itemize}
+  \item C3D8 with \code{point\_deletion = all}: a partly failed element has zero-stiffness points and no hourglass
+        control; watch for a growing kinetic energy. With the default rule the first failed point deletes the
+        whole element, which removes more material than a code that waits for the 8 points.
+\item Erosion is element-wise and immediate: the energy dissipated by failure depends on the element size. With a
+  damage evolution, give the fracture energy per unit area \code{Gc} $> 0$ (crack band regularisation): the solver
+  then uses $G_v = G_c/l_e$ in each element, $l_e$ the cube root of the element volume (initial volume for C3D8R and
+  C3D4, current for C3D8), which keeps the energy per crack area independent of the mesh; with \code{Gc} $= 0$ the
+  volumetric energy $G_v$ is used as given (mesh dependent). SPH particles keep $G_v$; the
+  material test uses the size of its test element (1~mm). For a mesh-objective crack path use the phase-field model (chapter~\ref{ch:phasefield}).
+\item The effective strain limit $\varepsilon_\text{max}$ applies to every failure model and also catches distorted
+  elements; a too small value erodes elements in compression.
+\item The damage evolution uses a scalar degradation of the whole stress (optionally keeping the compressive mean
+  stress); there is no anisotropic or crack-closure effect.
+\item The JH-2 damage has no evolution energy: failure follows the accumulated plastic strain to failure.
+\item An eroded element no longer exists for the contact unless it is converted into SPH particles; its mass remains on
+  its nodes, except with the conversion to particles, where the element mass is removed from its nodes and given to
+  the particles (\srcx{cobra_solver.f90::spawn_particles}, lines 618--698).
+\item \textbf{Orphan nodes.} A node whose elements have all been eroded keeps its mass and velocity (momentum
+  conserved) but belongs to no surface any more: the rebuilt contact surfaces exclude it. Its cohesive springs (as slave
+  node or as node of a master triangle) are released ($D = 1$) by \code{update\_orphans} and \code{coh\_release}:
+  without an element to share the force, a spring tied to a strongly distorted or inverted master triangle could
+  otherwise throw the node at any speed (energy created without counterpart). The elastic energy of a released spring
+  stays in the cohesive energy. The journal reports the released springs of each interface (first release, then each
+  time the count doubles).
+\end{itemize}

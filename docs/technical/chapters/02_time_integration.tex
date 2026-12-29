@@ -1,0 +1,288 @@
+\chapter{Explicit time integration}
+\label{ch:time}
+
+\textbf{Main source file:} \file{cobra\_solver.f90} (routines \code{run\_simulation}, \code{internal\_forces},
+\code{compute\_acceleration}, \code{kinematic\_contact}, \code{apply\_velocity\_bc}, \code{land\_on}).
+\textbf{Related files:} \file{cobra\_kinematics.f90} (\code{crit\_dt}, \code{bulk\_viscosity}),
+\file{model.py} (\code{Control}).
+
+\section{Semi-discrete equations of motion}
+
+After spatial discretisation, the momentum balance of the finite element model reads
+\begin{equation}
+\ten M\,\vect a = \vect f^{\mathrm{ext}}(t) - \vect f^{\mathrm{int}}(\vect u, \vect v, t) + \vect f^{\mathrm{con}}
+\label{eq:motion}
+\end{equation}
+with $\ten M$ the mass matrix, $\vect f^{\mathrm{ext}}$ the external loads (pressures, concentrated forces),
+$\vect f^{\mathrm{int}} = \sum_e \int_{V_e}\ten B^{\mathsf T}\ten\sigma\,dV$ the internal forces and
+$\vect f^{\mathrm{con}}$ the forces of the interactions (penalty contact, cohesive springs, SPH contacts). Cobra
+integrates \eqref{eq:motion} with the \textbf{central difference} scheme and a \textbf{lumped} (diagonal) mass matrix,
+so that no system of equations is ever solved.
+
+\section{Lumped mass matrix}
+\label{sec:lumped}
+
+\src{cobra\_solver.f90}{setup\_model} computes the initial volume $V_e$ of every element (exact volume of the
+trilinear hexahedron by \code{hex\_bvec}, volume of the tetrahedron by \code{tet\_bvec}) and shares the element mass
+\emph{equally} between its nodes:
+\begin{equation}
+m_a = \sum_{e \ni a} \frac{\rho_0 V_e}{n_{\mathrm{npe}}}
+\qquad (n_{\mathrm{npe}} = 8 \text{ or } 4)
+\label{eq:lumped}
+\end{equation}
+\begin{fortran}
+               ! Lumped (diagonal) mass matrix: mass shared equally between the element nodes
+               me = mat%rho0*vol/blk%nnpe
+               do a = 1, blk%nnpe
+                  nd = blk%conn(a, e)
+                  m%mass(nd) = m%mass(nd) + me
+               end do
+\end{fortran}
+The ``inversion'' of the mass matrix is the vector $1/m_a$, computed once (\code{inv\_mass}). The mass of the slave nodes
+of a Tie constraint is transferred to the master nodes (\code{tie\_add\_mass}, Section~\ref{sec:tie}), hence
+\code{mass\_aug}; a node without mass gets $1/m = 0$ (it does not move under forces). SPH particles carry their own mass
+$\rho_0 V_0$ (Chapter~\ref{ch:sph}). The mass is constant during the run except for erosion converted to particles
+(\code{spawn\_particles}, the element mass is moved from its nodes to the new particle) and local remeshing.
+
+\section{Central difference scheme}
+
+With a variable time step, velocities are defined at half steps and displacements, accelerations and forces at full
+steps (Figure~\ref{fig:cd}). One step of \src{cobra\_solver.f90}{run\_simulation} performs:
+\begin{align}
+\Delta t^{n+\frac12} &= \min(f\,\Delta t_{\mathrm{crit}},\ \Delta t_{\max}) \quad\text{(then shortened to land on output
+times)}\\
+\vect v^{n+\frac12} &= \vect v^{n-\frac12} + \tfrac12\left(\Delta t^{n-\frac12} + \Delta t^{n+\frac12}\right)\vect a^n
+\label{eq:vupdate}\\
+\vect u^{n+1} &= \vect u^n + \Delta t^{n+\frac12}\,\vect v^{n+\frac12}\\
+\vect a^{n+1} &= \ten M^{-1}\left(\vect f^{\mathrm{ext}}(t^{n+1}) - \vect f^{\mathrm{int}}(\vect u^{n+1},
+\vect v^{n+\frac12}) + \vect f^{\mathrm{con}}\right)
+\end{align}
+The mid-step factor of \eqref{eq:vupdate} is \code{dtm = 0.5\_dp*(dt\_old + dt)}:
+\begin{fortran}
+         dtm = 0.5_dp*(dt_old + dt)
+         ...
+         do i = 1, m%nnode
+            m%v(1, i) = m%v(1, i) + dtm*m%a(1, i)
+            ...
+         call apply_velocity_bc(m)
+         ...
+         do i = 1, m%nnode
+            m%u(1, i) = m%u(1, i) + dt*m%v(1, i)
+\end{fortran}
+At the very first step \code{dt\_old = 0}, so that $\vect v^{\frac12} = \vect v^0 + \frac{\Delta t}{2}\vect a^0$, the usual
+start-up of the scheme; $\vect a^0$ comes from an initial pass with $\Delta t = 0$ (internal forces of the initial
+state, critical step, initial accelerations) performed before the loop.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{central_difference.png}
+\caption{Staggered time levels of the central difference scheme.}
+\label{fig:cd}
+\end{figure}
+
+\subsection{Order of the operations in one step}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{explicit_loop.png}
+\caption{Operations of one time step (simplified).}
+\end{figure}
+
+The exact sequence of \code{run\_simulation} is:
+\begin{enumerate}
+  \item time step $\Delta t = \min(f\Delta t_{\mathrm{crit}}, \Delta t_{\max})$, shortened by \code{land\_on} to reach
+        the end time and the next output time exactly (§\ref{sec:landon});
+  \item decision whether contact forces must be recorded for output (\code{want\_fc}, output steps only);
+  \item velocity update \eqref{eq:vupdate}, then \textbf{velocity boundary conditions} (\code{apply\_velocity\_bc}:
+        prescribed velocity components overwritten, Tie slave velocities interpolated); the work of the reactions of
+        the non-zero prescribed velocities is added to the external work, $\Delta W_{\mathrm{ext}} = \sum m\,v\,
+        (v - v_f)$ with $v_f$ the free velocity before the constraint (impulse times the constant velocity);
+  \item rigid bodies: projection of the nodal velocities on a rigid motion (\code{rigid\_sync}, Section~\ref{sec:rigid});
+  \item external work increment $\Delta W_{\mathrm{ext}} = \Delta t\,\vect f^{\mathrm{ext}}(t^n)\cdot
+        \vect v^{n+\frac12}$ (if loads exist), work of the penalty and SPH contacts over the step;
+  \item displacement update, rigid-body motion (\code{rigid\_move}, exact Rodrigues rotation);
+  \item \textbf{kinematic (``hard'') contact}: correction of the predicted configuration $\vect u^{n+1}$ and of the
+        velocities by momentum-conserving impulses (\code{kinematic\_contact}, Section~\ref{sec:hardcontact}); rigid
+        projection redone if rigid bodies are involved;
+  \item \textbf{internal forces} of all blocks (\code{internal\_forces}): element kinematics, material update,
+        hourglass and bulk viscosity, critical time step of every element, erosion;
+  \item erosion bookkeeping: conversion of eroded elements to SPH particles, update of the contact surfaces, orphan
+        nodes (all their elements eroded: cohesive springs released, Chapter~\ref{ch:failure});
+  \item \textbf{phase-field} stage (implicit damage solve, Chapter~\ref{ch:phasefield});
+  \item checks of the time step and of negative volumes (§\ref{sec:stepcontrol});
+  \item \textbf{accelerations} (\code{compute\_acceleration}): external loads on the current geometry, cohesive
+        springs, crack-lip forces, penalty contacts, SPH contacts, Tie force transfer, division by the masses, Tie
+        interpolation of the slave accelerations;
+  \item $t \leftarrow t + \Delta t$; local remeshing every \code{rm\_every} steps;
+  \item outputs: energies (every 10 steps and at output times), set histories, field frames, periodic restart file;
+  \item every 20 steps, test of the \file{STOP} file; progress line every 10\,\% of the simulated time and every
+        60 s of computing time.
+\end{enumerate}
+
+\subsection{Accelerations}
+
+\src{cobra\_solver.f90}{compute\_acceleration} assembles the right-hand side in \code{a}, then divides by the lumped
+masses:
+\begin{fortran}
+      do i = 1, m%nnode
+         m%a(1, i) = m%fext(1, i) - m%fint(1, i)
+      ...
+      (cohesive springs, crack lips, penalty contacts, SPH contacts, Tie force transfer)
+      ...
+      do i = 1, m%nnode
+         m%a(1, i) = m%inv_mass(i)*m%a(1, i)
+      ...
+      do i = 1, m%ntie
+         call tie_interpolate(m%ties(i), m%a)
+\end{fortran}
+Pressure loads are computed on the current geometry $\vect x = \vect x_0 + \vect u$ (follower loads), concentrated
+forces on the initial geometry (their direction is fixed).
+
+\section{Critical time step}
+\label{sec:dtcrit}
+
+The central difference scheme is conditionally stable. Every element computes its own critical step from a
+characteristic length $l_e$ and a dilatational wave speed $c$ (Chapter~\ref{ch:elements}), reduced by the bulk
+viscosity (\src{cobra\_kinematics.f90}{crit\_dt}):
+\begin{equation}
+\Delta t_e = \frac{l_e}{c}\left(\sqrt{1+\xi^2} - \xi\right), \qquad
+\xi = b_1 - b_2^2\,\frac{l_e}{c}\,\min(\tr\ten D, 0)
+\label{eq:critdt}
+\end{equation}
+\begin{fortran}
+   pure real(dp) function crit_dt(le, c, trd, b1, b2)
+      real(dp), intent(in) :: le, c, trd, b1, b2
+      real(dp) :: xi
+      xi = b1 - b2*b2*le/c*min(trd, 0.0_dp)
+      crit_dt = le/c*(sqrt(1.0_dp + xi*xi) - xi)
+   end function crit_dt
+\end{fortran}
+Without viscosity ($b_1 = b_2 = 0$) this is the Courant condition $\Delta t_e = l_e/c$. The global step is the minimum
+over the active elements (reduction \code{min(dtmin)} of the OpenMP loop of \code{internal\_forces}), over the
+cohesive springs (\code{dt\_coh}, $\Delta t = 2\sqrt{m/k}$-type estimate of \code{coh\_dt}) and over the SPH particles,
+multiplied by the safety factor $f$ = \code{dt\_scale} (default 0.9, \code{Control.dt\_scale}):
+\begin{equation}
+\Delta t = \min\left(f \min_e \Delta t_e,\ \Delta t_{\max}\right)
+\end{equation}
+Option \code{Control.cohesive\_dt\_combined} (off by default; Job tab, \emph{Combine the cohesive spring step with the
+element step}): a node carries the stiffness of its elements and of its cohesive springs, so the squared frequencies
+add up; the element step $\Delta t_e$ and the spring step $\Delta t_s$ are then combined as $1/\Delta t^2 = 1/\Delta
+t_e^2 + 1/\Delta t_s^2$ (\code{coh\_step}) instead of taking the smaller one. This bound is rigorous and at most
+29\,\% below the smaller step (when both are equal); without it the safety factor $f$ has to cover the interaction.
+The critical step computed during step $n$ is used for step $n+1$ (it is an output of \code{internal\_forces}); the
+step therefore follows the deformation of the mesh with a lag of one step, which the factor $f < 1$ covers.
+
+The characteristic lengths are (\src{cobra\_hex8r.f90}{hex\_char\_length}, \src{cobra\_tet4.f90}{tet4\_chunk}):
+\begin{equation}
+l_e^{\mathrm{hex}} = \frac{V}{A_{\max}}, \qquad l_e^{\mathrm{tet}} = \frac{3V}{A_{\max}}
+\end{equation}
+with $A_{\max}$ the largest face area ($l_e^{\mathrm{tet}}$ is the smallest height of the tetrahedron). The wave speed is
+$c = \sqrt{M/\rho}$ with $M = K + \frac43 G$ the wave modulus of the material at the current state
+(\code{mat\_wave\_modulus}; tangent of the equation of state, hyperelastic tangent, effective modulus of user
+materials, Section~\ref{sec:effwave}), and $\rho$ the current density.
+
+\section{Output times and step control}
+\label{sec:landon}
+\label{sec:stepcontrol}
+
+\paragraph{Landing on output times.} \src{cobra\_solver.f90}{land\_on} shortens the step so that output times are
+reached exactly, without ever producing a tiny step: if the remaining time $r$ is less than one step, the step is $r$;
+if it is between one and two steps, the step is $r/2$ (two equal steps):
+\begin{fortran}
+   pure subroutine land_on(dt, t, tt)
+      ...
+      r = tt - t
+      if (r <= 0.0_dp) return
+      if (r <= dt) then
+         dt = r
+      else if (r < 2.0_dp*dt) then
+         dt = 0.5_dp*r
+      end if
+\end{fortran}
+Output times are multiples of the output interval (\code{Control.output\_interval}, or $t_{\mathrm{end}}/n_{\mathrm{frames}}$),
+also when a run is continued from a restart file.
+
+\paragraph{Collapse of the time step.} The solver watches the ratio of the current critical step to the initial one
+$\Delta t_{c0}$:
+\begin{itemize}
+  \item below $0.5\,\Delta t_{c0}$, the element with the smallest step is tracked (\code{watch\_critical}): a history
+        of its last 10 steps (time, step, $V/V_0$, $l_e$, $c$, stresses, user state variables) is kept;
+  \item each time the step is divided by a further factor of 10 (or becomes NaN), \code{report\_critical} prints the
+        offending element (block, original number, length and wave speed current and initial, history);
+  \item below $10^{-6}\,\Delta t_{c0}$ the job stops with ``time step collapsed'' after writing a last frame;
+  \item \textbf{abnormal nodal speeds} (\code{check\_speeds}, after the velocity update and after the kinematic contact):
+        a node faster than $f_v\,v_\text{ref}$, with $v_\text{ref}$ the largest initial or prescribed speed and
+        $f_v = 10$ (environment variable \code{COBRA\_VFAC}, $0$ = off), is reported once (at most 20 nodes): block,
+        mass, active / eroded elements (orphan node), source of the impulse (nodal forces of the step or kinematic contact
+        corrections), cohesive springs and contact pairs acting on the node.
+\end{itemize}
+\paragraph{Negative volumes.} If an element without erosion inverts (\code{nneg > 0}), the run stops with a message
+suggesting a failure model with erosion, a stiffness hourglass control or a finer mesh (elements of materials with a
+failure model are eroded instead, below $V/V_0 = 0.01$).
+
+\section{Energy balance}
+\label{sec:energy}
+
+The energies are accumulated incrementally and written to \file{history.csv} every 10 steps and at every output time:
+\begin{center}
+\code{step, time, dt, kinetic, internal, hourglass, bulk\_viscosity, contact, total, contact\_nodes, eroded,
+external\_work, cohesive, cohesive\_failed}
+\end{center}
+with
+\begin{equation}
+E_{\mathrm{total}} = E_{\mathrm{kin}} + E_{\mathrm{int}} + E_{\mathrm{hg}} + E_{\mathrm{visc}} + E_{\mathrm{con}} +
+E_{\mathrm{coh}} - W_{\mathrm{ext}}
+\label{eq:ebal}
+\end{equation}
+$E_{\mathrm{kin}} = \frac12\sum_a m_a|\vect v_a|^2$ (\code{kinetic\_energy}); $E_{\mathrm{int}}$, $E_{\mathrm{hg}}$,
+$E_{\mathrm{visc}}$ are the work of the stresses, of the hourglass forces and of the bulk viscosity, integrated with
+the mid-step rule inside the elements (Chapter~\ref{ch:elements}); $E_{\mathrm{con}}$ is the energy of the
+interactions: work of the penalty forces, and for kinematic contacts the work of the impulses
+$\sum_a m_a(\vect v_a - \vect v_a^{\mathrm{before}})\cdot\vect v_a$ evaluated once on the final state of the
+corrections (\code{kinematic\_contact}) and the kinetic energy removed by the rigid-body projections; $W_{\mathrm{ext}}$
+is the work of the loads. For a conservative model $E_{\mathrm{total}}$ stays constant; the progress lines print each
+energy relative to the initial kinetic energy $E_0$ and \code{report\_energy\_growth} warns when
+$(E_{\mathrm{total}} + W_{\mathrm{ext}})/E_0 > 1.02$ (energy created: instability).
+
+\section{Stop, restart and progress}
+
+A stop request is a file \file{STOP} written in the job folder (by the interface, or by the console mode on Ctrl+C);
+it is tested every 20 steps, removed, and the run ends cleanly: last frame and restart file written. Restart files
+(\code{restart\_1.bin}/\code{restart\_2.bin}, written alternately so that one valid file always exists) contain the
+complete state; their content is described in Chapter~\ref{ch:io}.
+
+\section{File / routine summary}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Computation & File & Routine\\
+\midrule
+Time loop, step sequence & \file{cobra\_solver.f90} & \code{run\_simulation}\\
+Internal forces, colours, chunks & \file{cobra\_solver.f90} & \code{internal\_forces}\\
+Accelerations & \file{cobra\_solver.f90} & \code{compute\_acceleration}\\
+Hard contact corrections & \file{cobra\_solver.f90} & \code{kinematic\_contact}\\
+Velocity BCs & \file{cobra\_solver.f90} & \code{apply\_velocity\_bc}\\
+Output time landing & \file{cobra\_solver.f90} & \code{land\_on}\\
+Critical step with viscosity & \file{cobra\_kinematics.f90} & \code{crit\_dt}\\
+Lumped masses & \file{cobra\_solver.f90} & \code{setup\_model}\\
+Time-step diagnostics & \file{cobra\_solver.f90} & \code{watch\_critical}, \code{report\_critical}\\
+Control parameters & \file{model.py} & \code{Control}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+  \item The lumped mass is the row-sum-free ``equal share'' $\rho_0V_e/n_{\mathrm{npe}}$, exact for parallelepipeds; for
+        strongly distorted hexahedra it differs from the row-sum of the consistent mass matrix.
+  \item The critical step of step $n$ is used at step $n+1$ (one-step lag); a sudden stiffening (contact closure,
+        equation of state at high compression) must be covered by the factor $f$ (0.9 by default).
+  \item A prescribed velocity with a time amplitude is evaluated at mid-step, $v^{n+\frac12} = v_0\,a(t^n +
+        \Delta t/2)$, consistently with the staggered velocities; the work of its reaction over the step assumes the
+        value constant over the step.
+  \item $W_{\mathrm{ext}}$ uses $\vect f^{\mathrm{ext}}(t^n)\cdot\vect v^{n+\frac12}\Delta t$ (left-point force), a
+        first-order quadrature in time of the external work.
+  \item The energy written in \file{history.csv} is sampled every 10 steps: very short events between two samples are
+        visible only through their cumulative effect.
+\end{itemize}

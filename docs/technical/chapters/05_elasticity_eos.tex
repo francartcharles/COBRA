@@ -1,0 +1,262 @@
+\chapter{Elasticity and equations of state}
+\label{ch:elasticity}
+
+\textbf{Main source files:} \file{cobra\_mat\_elastic.f90} (458 lines), \file{cobra\_mat\_eos.f90} (96 lines).
+\textbf{Python mirror:} \file{materials.py} (\code{CATEGORIES["elasticity"]}, \code{CATEGORIES["eos"]},
+\code{hyper\_master}, \code{hyper\_w1}, \code{transverse\_to\_ortho}).
+
+\begin{codewarning}[Module header (reproduced verbatim)]
+\small\itshape
+The hyperelastic models compute the total Cauchy stress from the deformation gradient F (provided by the element);
+the others are incremental (elastic predictor). To add a model: an ELAS\_xxx code, its initialisation and its
+evaluation here, then its declaration in python/cobra/materials.py.
+\end{codewarning}
+
+\section{Isotropic hypoelasticity}
+
+With $E$, $\nu$: $G = E/2(1+\nu)$, $K = E/3(1-2\nu)$, $\lambda = K - \frac23G$. The elastic predictor adds to the
+rotated stress (\src{cobra\_mat\_elastic.f90}{elastic\_trial}):
+\begin{equation}
+\Delta\ten\sigma = 2G\,\Delta\ten\varepsilon + \lambda\,\tr(\Delta\ten\varepsilon)\,\ten I
+\end{equation}
+with tensor shear components (so that $\Delta\sigma_{12} = 2G\,\Delta\varepsilon_{12}$).
+
+\section{Temperature-dependent elastic modulus}
+\label{sec:ET}
+
+Optional parameters $T_m$ (\code{Tm\_E}, 0 = off) and $\theta^*$ (\code{theta\_E}) of the isotropic and orthotropic
+elasticity:
+\begin{equation}
+\frac{E(T)}{E_0} = f_E(T) = 1 - \frac{T}{T_m}\exp\!\left[\theta^*\left(1 - \frac{T_m}{T}\right)\right]
+\label{eq:ET}
+\end{equation}
+\src{cobra\_mat\_elastic.f90}{modulus\_temp\_factor} returns 1 if $T_m \le 0$ or $T \le 0$, 0 if $T \ge T_m$, and
+clips the value to $\ge 0$; \code{elastic\_temp\_factor} applies a floor of $10^{-6}$ (``so that a molten point keeps a
+tiny stiffness''). The isotropic parameters are \code{p(3) = Tm}, \code{p(4) = theta*}; the orthotropic ones
+\code{p(16)}, \code{p(17)}.
+
+All the moduli are scaled by the same factor (Poisson's ratios constant), and the factor is evaluated at the
+temperature of the \emph{beginning} of the step (\code{statev(2)}): the stress \emph{increment} uses the current
+moduli, the stress already accumulated is not rescaled (hypoelastic form). The radial return uses
+$3G\,f_E$, and the Drucker-Prager dilatancy pressure $K f_E$. $E_0$ is the modulus at $T = 0$\,K; at room temperature
+the factor is slightly below 1. The same function provides the thermal-softening model ``modulus ratio''
+$\Theta = E(T)/E_0$ (Section~\ref{sec:thermal}).
+
+\section{Polymer modulus across the transitions (Richeton)}
+\label{sec:richeton}
+
+Elasticity model \code{ELAS\_RICHETON} (Python \code{"richeton"}, polymer family; \src{cobra\_mat\_elastic.f90}{richeton\_modulus}),
+after Richeton, Schlatter, Vecchio, R\'emond and Ahzi, \emph{Polymer} 46 (2005) 8194: the Young's modulus of an
+amorphous polymer follows the Weibull statistics of the secondary-bond breakage of Mahieux and Reifsnider across the
+$\beta$, glass and flow transitions, with transition temperatures and instantaneous moduli that depend on the strain
+rate $\dot\varepsilon$:
+\begin{equation}
+\begin{gathered}
+E(T, \dot\varepsilon) = (E_1 - E_2)\,e^{-(T/T_\beta)^{m_1}} + (E_2 - E_3)\,e^{-(T/T_g)^{m_2}} + E_3\,e^{-(T/T_f)^{m_3}},\\
+E_i = E_i^{\mathrm{ref}}\left(1 + s\log\frac{\dot\varepsilon}{\dot\varepsilon_{\mathrm{ref}}}\right),
+\end{gathered}
+\end{equation}
+\begin{equation}
+\begin{gathered}
+\frac{1}{T_\beta} = \frac{1}{T_\beta^{\mathrm{ref}}} + \frac{R}{\Delta H_\beta}\ln\frac{\dot\varepsilon_{\mathrm{ref}}}{\dot\varepsilon}
+\ \text{(Arrhenius)},\qquad
+T_g = T_g^{\mathrm{ref}} - \frac{c_2\,x}{c_1 + x},\ x = \log\frac{\dot\varepsilon_{\mathrm{ref}}}{\dot\varepsilon}\ \text{(WLF)},\\
+T_f = T_f^{\mathrm{ref}}\left(1 + 0.01\log\frac{\dot\varepsilon}{\dot\varepsilon_{\mathrm{ref}}}\right).
+\end{gathered}
+\end{equation}
+$R$ is the gas constant ($\Delta H_\beta$ per mole; the $k$ written in the paper is $R$, not the Boltzmann constant), $\log$ the decimal logarithm. The model is used as an isotropic
+hypoelasticity with constant $\nu$: the moduli $G$, $K$ (and those of the plastic return) are scaled at each step by
+$E(T, \dot\varepsilon)/E_{\max}$, $T$ = current temperature of the point (adiabatic heating included),
+$\dot\varepsilon$ = largest absolute principal strain rate of the step (the strain rate of a uniaxial test, for which
+the model was identified), bounded to $[\dot\varepsilon_{\min}, \dot\varepsilon_{\max}]$. $E_{\max} = E_1^{\mathrm{ref}}
+\max(1, 1 + s\log(\dot\varepsilon_{\max}/\dot\varepsilon_{\mathrm{ref}}))$ (glassy modulus at the maximum rate) sets
+the wave speed and the time step. Stress increments use the current modulus (no memory of the loading history:
+this is a rate- and temperature-dependent stiffness, not a hereditary viscoelastic integral). Presets: PMMA and
+polycarbonate, parameters of Table~2 of the paper (compression modulus, reference rate 1~/s). Bounds used in the
+solver: $E_i$ factor $\ge 0.05$, $1/T_\beta \ge 10^{-6}$, $c_1 + x \ge 10^{-3}$.
+
+\section{Orthotropic and transversely isotropic elasticity}
+
+\paragraph{Stiffness.} With $E_1, E_2, E_3, \nu_{12}, \nu_{13}, \nu_{23}, G_{12}, G_{13}, G_{23}$, the compliance is
+assembled in Voigt order $(11, 22, 33, 12, 23, 31)$ with \emph{engineering} shears and inverted
+(\code{el\%C = inv6(S)}):
+\begin{equation}
+\ten S = \begin{pmatrix}
+1/E_1 & -\nu_{12}/E_1 & -\nu_{13}/E_1 & & & \\
+ & 1/E_2 & -\nu_{23}/E_2 & & & \\
+ & & 1/E_3 & & & \\
+ & & & 1/G_{12} & & \\
+ & & & & 1/G_{23} & \\
+ \text{sym.} & & & & & 1/G_{13}
+\end{pmatrix}
+\end{equation}
+A non-positive diagonal of $\ten C$ stops the program (``inadmissible constants''). The transversely isotropic input
+($E_L, E_T, \nu_{LT}, \nu_{TT}, G_{LT}$, axis $L$) is converted on the Python side by
+\src{materials.py}{transverse\_to\_ortho}, with $G_{TT} = E_T/2(1+\nu_{TT})$.
+
+\paragraph{Material axes.} The initial axes come from the parameters (axis 1 and a vector of the plane 1-2,
+orthonormalised by \code{elastic\_initial\_axes}) or per element (composite plies, generated orientations); they are
+stored in \code{statev(4:12)} and rotated with the material by the incremental rotation of the element.
+
+\paragraph{Predictor.} \src{cobra\_mat\_elastic.f90}{elastic\_ortho\_trial} works in the material frame $\ten Q$:
+\begin{equation}
+\ten\sigma_m = \ten Q^{\mathsf T}\ten\sigma\ten Q, \quad \Delta\ten\varepsilon_m = \ten Q^{\mathsf T}\Delta\ten\varepsilon\ten Q,
+\quad \ten\sigma_m \leftarrow \ten\sigma_m + \ten C:\Delta\ten\varepsilon_m, \quad \ten\sigma = \ten Q\ten\sigma_m\ten Q^{\mathsf T}
+\end{equation}
+For non-orthonormal frames (\code{skew}, sheared plies) the conjugate stresses $\ten Q^{-1}\ten\sigma\ten Q^{-\mathsf T}$
+are used. With $E(T)$ the increment is computed from a zero stress and added multiplied by $f_E$ (the operation is linear
+in $\ten C$ and the frame change is orthogonal).
+
+\section{Hyperelasticity}
+\label{sec:hyper}
+
+All hyperelastic models compute the total Cauchy stress from $\ten F$ with an isochoric/volumetric split
+(\src{cobra\_mat\_elastic.f90}{elastic\_hyper\_stress}):
+\begin{equation}
+J = \det\ten F, \quad \bar{\ten B} = J^{-2/3}\ten F\ten F^{\mathsf T}, \quad \bar I_1 = \tr\bar{\ten B}, \qquad
+\ten\sigma = \frac{1}{J}\dev\ten T + K(J - 1)\,\ten I
+\end{equation}
+with $\ten T$ depending on the model:
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{lXl}
+\toprule
+Model & $\ten T$ (before deviator and $1/J$) & $\mu_0$ (\code{el\%G})\\
+\midrule
+neo-Hooke $(\mu, K)$ & $\mu\,\bar{\ten B}$ & $\mu$\\
+Mooney-Rivlin $(C_{10}, C_{01}, K)$ & $2\big[(C_{10} + \bar I_1C_{01})\bar{\ten B} - C_{01}\bar{\ten B}^2\big]$ & $2(C_{10}+C_{01})$\\
+Yeoh $(C_{10}, C_{20}, C_{30}, K)$ & $2W_1\bar{\ten B}$, $W_1 = C_{10} + 2C_{20}x + 3C_{30}x^2$, $x = \bar I_1 - 3$ & $2C_{10}$\\
+Gent $(\mu, J_m, K)$ & $2W_1\bar{\ten B}$, $W_1 = \frac{\mu/2}{\max(1 - x/J_m,\,10^{-4})}$ & $\mu$\\
+Arruda-Boyce $(\mu, \lambda_m, K)$ & $2W_1\bar{\ten B}$, $W_1 = \mu\sum_{k=1}^5 k\,C_k\,\bar I_1^{k-1}/\lambda_m^{2k-2}$ & series\\
+Ogden 3 terms $(\mu_i, \alpha_i, K)$ & $\sum_a t_a\,\vect n_a\otimes\vect n_a$,
+$t_a = \sum_i \frac{2\mu_i}{\alpha_i}\big(\bar\lambda_a^{\alpha_i} - \frac13\sum_b\bar\lambda_b^{\alpha_i}\big)$ & $\sum\mu_i$\\
+Tabulated $(\text{curve}, K)$ & $2W_1(\bar I_1)\bar{\ten B}$ (§\ref{sec:hypertab}) & $E_0/3$\\
+\bottomrule
+\end{tabularx}
+\caption{Hyperelastic models (\code{AB\_C}: coefficients $\frac12, \frac{1}{20}, \frac{11}{1050}, \frac{19}{7000},
+\frac{519}{673750}$ of the eight-chain series).}
+\end{table}
+The Ogden model uses the spectral decomposition of $\bar{\ten B}$ (cyclic Jacobi, \code{eig\_sym3}). If $J \le 0$ the
+stress is set to zero.
+
+\subsection{Tabulated uniaxial master curve}
+\label{sec:hypertab}
+
+The tabulated model builds an energy $W(\bar I_1)$ that reproduces exactly a measured uniaxial curve in incompressible
+loading.
+
+\paragraph{Master curve (Python).} \src{materials.py}{hyper\_master} converts the table to the stretch $\lambda$ and the
+nominal stress $T$: $\lambda = 1+\varepsilon$ (nominal strain) or $e^\varepsilon$ (logarithmic); $T = \sigma$ (nominal
+stress) or $\sigma/\lambda$ (true stress, incompressible). The branch is tension ($+1$) if any point has $\lambda > 1$,
+otherwise compression ($-1$); the points of the other branch are ignored. The table becomes $u_i = |\lambda_i - 1|$,
+$t_i = |T_i|$ with $(u_0, t_0) = (0, 0)$ prepended, and the exponent $b$ of the power-law trend beyond the last point is
+the least-squares slope of $\ln t$ against $\ln u$ (\code{table\_trend\_exponent}). The record sent to the solver is
+\code{branch, b, n, u(1:n), t(1:n), K}.
+
+\paragraph{Energy (Fortran).} For a uniaxial incompressible stretch, $\bar I_1 = \lambda^2 + 2/\lambda$ and
+$T = \partial W/\partial\lambda = 2W_1(\lambda - \lambda^{-2})$, hence
+\begin{equation}
+W_1(\bar I_1) = \frac{\partial W}{\partial\bar I_1} = \frac{T(\lambda)}{2\,(\lambda - \lambda^{-2})}, \qquad
+\lambda^2 + \frac{2}{\lambda} = \bar I_1 \ \text{on the tabulated branch}
+\end{equation}
+\src{cobra\_mat\_elastic.f90}{tabular\_w1} solves the cubic for $\lambda$ by Newton iterations safeguarded by bisection
+on $[1, \sqrt{\bar I_1}]$ (tension) or $[2/\bar I_1, 1]$ (compression), up to 100 iterations, tolerance
+$10^{-15}\max(\lambda, 1)$. At $\bar I_1 \le 3$ or $|\lambda - 1| \le 10^{-9}$ it returns the limit $E_0/6$ with
+$E_0 = t_1/u_1$ the initial slope. \code{tabular\_t} interpolates $t(u)$ linearly (bisection search), and beyond the last
+point
+\begin{equation}
+t(u) = t_n\,(u/u_n)^b
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{hyper_tabular.png}
+\caption{Tabulated hyperelasticity: the tension curve is reproduced (left, $K \gg \mu_0$); shear and compression are
+predicted by $W(\bar I_1)$ (right).}
+\end{figure}
+
+\section{Equations of state}
+\label{sec:eos}
+
+\begin{codewarning}[Module header (reproduced verbatim)]
+\small\ttfamily
+NONE : incremental elastic pressure (bulk modulus of the elasticity)\\
+POLYNOMIAL : P = K1 mu + K2 mu\^{}2 + K3 mu\^{}3 in compression, K1 mu in tension, limited in tension to -T (T > 0)\\
+GRUNEISEN : Mie-Grueneisen, Hugoniot reference Us = C0 + S1 Up + S2 Up\^{}2/Us + S3 Up\^{}3/Us\^{}2
+\end{codewarning}
+
+With $\mu = \rho/\rho_0 - 1$:
+\paragraph{Polynomial.}
+\begin{equation}
+p = \begin{cases} K_1\mu + K_2\mu^2 + K_3\mu^3 & \mu \ge 0\\ K_1\mu & \mu < 0\end{cases}, \qquad p \ge -T
+\end{equation}
+\paragraph{Mie-Grüneisen.} $p = A(\mu) + B(\mu)\,E$ (\code{eos\_split}) with $E$ the internal energy per unit initial
+volume,
+\begin{equation}
+A = \frac{\rho_0C_0^2\,\mu\left[1 + (1 - \frac{\gamma_0}{2})\mu - \frac a2\mu^2\right]}
+{\left[1 - (S_1 - 1)\mu - S_2\frac{\mu^2}{\mu+1} - S_3\frac{\mu^3}{(\mu+1)^2}\right]^2} \ (\mu > 0), \quad
+A = \rho_0C_0^2\mu\ (\mu \le 0), \quad B = \gamma_0 + a\mu
+\end{equation}
+The denominator is bounded below by $10^{-3}$ (``beyond the compression limit of the Hugoniot''), and the tensile limit
+$p \ge -T$ applies when $T > 0$.
+
+\paragraph{Polymers and elastomers of the library.} Linear Hugoniot ($S_2 = S_3 = a = 0$) of the material or of a close
+material: PMMA and polystyrene (for ABS), Marsh (LASL Shock Hugoniot Data, 1980); polycarbonate, Carter and Marsh
+(LA-13006-MS, 1995); PVC and polyethylene (also for polypropylene), Millett et al. (J. Dyn. Behav. Mater. 2, 2016);
+PEEK, $C_0$ and $S_1$ fitted on the Hugoniot points of Boettger and Johnson (LA-12684-MS, 1993) with their
+$\gamma_0 = 0.33$; natural rubber: neoprene, generic elastomer: Adiprene polyurethane rubber, both fitted on the LASL
+points; silicones: $S_1 = 1.44$ of the Silastic RTV-521 rubber (LASL) with $C_0 = \sqrt{K/\rho_0}$ of the preset.
+Otherwise $\gamma_0 = 3\alpha K_s/(\rho_0 c_p)$ (thermodynamic definition, usual linear expansion $\alpha$ and specific
+heat $c_p$), $K_s = \rho_0C_0^2$ for the polymers (PMMA: 0.97) and $K_s = K$ of the preset for the elastomers, whose
+shock fits (GPa range) have $C_0$ well above the ambient sound speed.
+
+\paragraph{Energy integration.} \src{cobra\_material.f90}{mat\_update} integrates $E$ with a predictor-corrector:
+\begin{align}
+E^* &= E^n + \tfrac{V}{V_0}\left(\ten s^n:\Delta\ten e\right) - \tfrac12 p^n\,\Delta\varepsilon_v\tfrac{V}{V_0}\\
+p^{n+1} &= \frac{A + B\,E^*}{1 + \frac12 B\,\Delta\varepsilon_v V/V_0} \qquad \text{(semi-implicit in } p^{n+1})\\
+E^{n+1} &= E^n + \tfrac12\tfrac{V}{V_0}\left(\ten\sigma^n + \ten\sigma^{n+1}\right):\Delta\ten\varepsilon
+\end{align}
+The density used for the EOS is the density at the end of the step (Section~\ref{sec:kinematics}). The work of the
+bulk viscosity $q$ (computed in the elements, after the material update) heats the material and is added to the
+energy for the next step, $E \leftarrow E - q\,\dot\varepsilon_v\,\Delta t\,V/V_0$ (C3D8R, C3D8, C3D4): without it the
+energy behind a shock, and thus the Hugoniot pressure, is underestimated (a few percent beyond 40~GPa in copper).
+SPH particles do not include this term (artificial viscosity of the particle pairs).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{eos.png}
+\caption{Polynomial equation of state and linear Hugoniot of the Mie-Grüneisen model.}
+\end{figure}
+
+\section{File / routine summary}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Computation & File & Routine\\
+\midrule
+Initialisation, constants & \file{cobra\_mat\_elastic.f90} & \code{elastic\_init}\\
+Isotropic predictor & \file{cobra\_mat\_elastic.f90} & \code{elastic\_trial}\\
+$E(T)$ & \file{cobra\_mat\_elastic.f90} & \code{modulus\_temp\_factor}, \code{elastic\_temp\_factor}\\
+Orthotropic predictor & \file{cobra\_mat\_elastic.f90} & \code{elastic\_ortho\_trial}, \code{elastic\_initial\_axes}\\
+Hyperelastic stress & \file{cobra\_mat\_elastic.f90} & \code{elastic\_hyper\_stress}, \code{eig\_sym3}\\
+Tabulated hyperelasticity & \file{cobra\_mat\_elastic.f90}, \file{materials.py} & \code{tabular\_w1}, \code{hyper\_master}\\
+EOS & \file{cobra\_mat\_eos.f90} & \code{eos\_split}, \code{eos\_pressure}, \code{eos\_bulk}\\
+Energy of Mie-Grüneisen & \file{cobra\_material.f90} & \code{mat\_update}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+  \item The temperature-dependent modulus is applied in hypoelastic (incremental) form: heating at constant strain does
+        not relax the stress already stored.
+  \item $f_E$ is computed at the temperature of the beginning of the step (one-step lag on adiabatic heating).
+  \item The orthotropic ``bulk modulus'' \code{el\%K} is $\frac19\sum_{i,j\le3}C_{ij}$ and \code{el\%G} the largest shear
+        modulus; they are used by scalar operations (enhanced hourglass, penalties, phase-field) and are only
+        indicative for strongly anisotropic materials.
+  \item A tabulated hyperelastic table with both tension and compression points uses only one branch; the other branch is
+        predicted by $W(\bar I_1)$ and may differ from the data.
+  \item Mie-Grüneisen: the bound $10^{-3}$ on the denominator limits the pressure at extreme compression instead of
+        stopping; results beyond the Hugoniot limit are not physical.
+\end{itemize}

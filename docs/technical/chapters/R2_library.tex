@@ -1,0 +1,17 @@
+\chapter{Material library}
+\label{ch:ref:library}
+
+The library (\emph{From library\ldots} in the Materials tab) offers the presets below, generated from
+\src{materials.py}{PRESETS} and \file{presets\_literature.py}. Each entry gives the density, the initial temperature,
+the model of each active category with its parameters (SI units; keys as in Chapter~\ref{ch:ref:materials}), the
+source and the notes stored with the preset. Notes marked \emph{[checked]} were read in the publication (or in a
+document reproducing its table); \emph{[to check]} sets are to be compared with the original publication;
+\emph{indicative} values have no source and must be fitted to your material. Complements taken from another source
+(elastic constants, heat capacity, equation of state of a close material) are stated in the notes.
+
+Presets cannot be overwritten: load one, modify it and save it under another name in your personal library
+(\file{materials.json}, \code{COBRA\_MATDB}). The test suite checks that every preset is complete, admissible and
+serialisable, that the literature presets carry their source, the consistency of the JH-2 sets ($P_\text{HEL}$
+recomputed from the EOS), and runs one single-element test per family.
+
+\input{chapters/_ref_library}

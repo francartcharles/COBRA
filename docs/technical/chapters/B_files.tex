@@ -1,0 +1,97 @@
+\chapter{Files, routine index, tests and Python modules}
+\label{app:files}
+
+\section{Files of a job folder}
+
+\begin{longtable}{p{0.25\textwidth}p{0.12\textwidth}p{0.55\textwidth}}
+\toprule
+File & Magic & Content (writer $\to$ reader) \\ \midrule \endhead
+\filex{input.bin} & \varx{COBRAIN2} (v.~21) & control, nodes, materials, blocks, conditions, loads, interactions, phase-field, sets, rigid bodies
+  (\srcx{model.py::Model.write} $\to$ \srcx{cobra_io.f90::read_input}) \\
+\filex{results.bin} & \varx{COBRARS7} & frames of the output fields, one bit per sub-field in the output mask
+  (\filex{cobra_io.f90} $\to$ \filex{results.py}) \\
+\filex{sethist.bin} & \varx{COBRASH3} & fast histories of the sets with their own output interval and fields \\
+\filex{restart_*.bin} & \varx{COBRARST} & complete state for a continuation, terminated by \varx{COBRAEND} (\filex{cobra_restart.f90}) \\
+\filex{cohesive.bin} & --- & state of the cohesive interfaces at output steps \\
+\filex{case.cobra.json}, \filex{mesh.npz}, \filex{sets.npz} & --- & copy of the case, global mesh and frozen sets (post-processing) \\
+\filex{blocks.txt}, \filex{solver.log} & --- & names of the blocks for the solver messages, log of the run \\
+\filex{STOP} & --- & written by the interface or by Ctrl+C: clean end of the run with a last frame and a restart file \\
+\bottomrule
+\end{longtable}
+All binary files use stream access in the native byte order; the layouts are detailed in Chapter~\ref{ch:io}. The
+environment variables read by the solver are listed in Table~\ref{tab:env} (Chapter~\ref{ch:architecture}).
+
+\section{Index of the Fortran routines}
+
+Generated from the sources by \filex{docs/technical/routines.py} (file, routine, first and last line).
+
+\input{chapters/_routines}
+
+\section{Automated tests}
+
+The \filex{tests/} folder contains the verification suite (Python tests runnable with \texttt{pytest} or directly,
+and Fortran unit tests). Tests that need the solver must be run after compilation.
+
+\begin{longtable}{p{0.33\textwidth}p{0.08\textwidth}p{0.51\textwidth}}
+\toprule
+Test & Ch. & Scope \\ \midrule \endhead
+\filex{test_elements.f90} & 3 & unit tests of the element building blocks (gradients, volumes, C3D8 gradients) \\
+\filex{test_solver.py} & 2--9 & validation of the complete solver (wave propagation, impacts, energy conservation) \\
+\filex{test_hourglass.py} & 3 & viscous / stiffness / combined hourglass control, erosion safeguards ($\varepsilon_\text{max}$, volume) \\
+\filex{test_hg_softening.py} & 3 & tangent hourglass stiffness and distortion control with a softening law \\
+\filex{test_c3d8.py} & 3 & fully integrated hexahedron with selective B-bar \\
+\filex{test_mesh_output.py} & 3, 13 & distortion control, outputs at fixed interval, unstructured meshes \\
+\filex{test_erosion_geo.py} & 3, 9 & geometric erosion criteria, deeply penetrated contact nodes \\
+\filex{test_eltest.py} & 5, 6, 16 & every built-in law against its reference solution (rates, temperatures, $E(T)$, tables, hyperelasticity) \\
+\filex{test_failure.py} & 7 & Johnson-Cook failure and element deletion \\
+\filex{test_contact.py} & 9 & tie, normal contact, friction, initial temperature \\
+\filex{test_cohesive.py} & 9 & cohesive interfaces: energy dissipated in modes I, II and mixed \\
+\filex{test_kinematic_fields.py} & 9, 13 & accelerations and contact forces in the results \\
+\filex{test_ortho_wave.py} & 2 & plane wave through the thickness of an orthotropic ply: directional bulk viscosity \\
+\filex{test_phasefield.py} & 11 & AT1 / AT2 phase-field solved implicitly within the explicit scheme \\
+\filex{test_pf_czm.py} & 11 & spectral split and PF-CZM \\
+\filex{test_pf_remesh.py}, \filex{test_pf_stress_cut.py} & 11 & local remeshing, stress-based insertion with cohesive lips \\
+\filex{test_node_split.py} & 7 & node splitting (C3D8, CPS4): shielding, energy, adaptive reduced step, restart, cohesive lips \\
+\filex{test_pf_user.py} & 11, 8 & phase-field driven by a VUMAT (driving energy in an SDV, user degradation) \\
+\filex{test_sph.py}, \filex{test_sph_failed.py} & 12 & SPH conversion, objectivity, impact; residual behaviour of failed particles \\
+\filex{test_vumat.py}, \filex{test_vumat_multi.py} & 8 & user materials, Mie-Gr\"uneisen EOS, several VUMATs in one job \\
+\filex{test_effwave.py}, \filex{test_ortho_ref.py} & 8 & effective wave modulus of VUMATs; orthotropic reference stiffness \\
+\filex{test_vumat_debug.py} & 8 & debug build: faulty source line, SDV written out of bounds \\
+\filex{test_loads.py}, \filex{test_loads_extra.py} & 10 & pressure, forces, amplitudes, gravity, surface traction, moments, self-contact \\
+\filex{test_bc_coupling.py}, \filex{test_rigid.py} & 10 & rigid couplings, spatial amplitudes, rigid bodies (exact Rodrigues motion) \\
+\filex{test_outputs.py}, \filex{test_set_outputs.py} & 13, 15 & output masks, per-set output fields, fast histories of large sets \\
+\filex{test_restart.py} & 13 & a run stopped at $T/2$ and continued to $T$ gives the same result as a direct run \\
+\filex{test_diagnostics.py} & 2, 8 & diagnostic messages: critical element, block, SDVs \\
+\filex{test_xyplot.py} & 15 & X/Y curves: sources, time matching, export \\
+\filex{test_help.py} & 17 & consistency of the contextual help of the interface \\
+\filex{test_journal.py}, \filex{test_console.py} & 17 & journal recording and replay, console launcher options \\
+\filex{test_meshcheck.py}, \filex{test_sweep.py}, \filex{test_randmesh.py} & 14 & mesh quality, swept and random hexahedral meshes \\
+\filex{test_inp_materials.py}, \filex{test_inp_interactions.py} & 14 & reading of materials and interactions from \filex{.inp} files \\
+\bottomrule
+\end{longtable}
+
+\section{Python modules}
+
+\begin{longtable}{p{0.25\textwidth}p{0.68\textwidth}}
+\toprule
+Module & Role \\ \midrule \endhead
+\filex{case.py} & case description (JSON), model building, file references, embedding of files \\
+\filex{model.py} & \varx{Model}: nodes, blocks, materials, interactions, loads, sets; \filex{input.bin} writer; launcher \\
+\filex{materials.py} & registry of the material models, normalisation, validation, solver records, formulas \\
+\filex{eltest.py} & single-element tests and reference solutions \\
+\filex{results.py} & reading of the results (frames on demand, subsets), ParaView export \\
+\filex{fields.py} & displayable fields, invariants, logarithmic strains, contact quantities \\
+\filex{sets.py} & sets, histories, reductions, sparse averaging operators \\
+\filex{xyplot.py} & X/Y curves: sources, interpolation, export \\
+\filex{crack.py} & crack length and speed \\
+\filex{inp_reader.py} & reading of \filex{.inp} meshes, instances, sets and materials \\
+\filex{meshgen.py}, \filex{sweep.py}, \filex{randmesh.py}, \filex{batchmesh.py}, \filex{partition.py} & mesh generators \\
+\filex{sketch.py}, \filex{features.py}, \filex{cad.py} & sketches, features, CAD import \\
+\filex{composite.py} & laminates and material axes \\
+\filex{interactions.py}, \filex{loads.py} & interactions, amplitudes and loads (pre-processing) \\
+\filex{meshcheck.py} & mesh quality and critical time step per element \\
+\filex{vumat.py} & build of the solver with user subroutines \\
+\filex{journal.py}, \filex{console.py}, \filex{restart.py} & journal of the interface, console launcher, restart files \\
+\filex{gui/} & graphical interface (\filex{app.py}, \filex{widgets.py}, contextual help \filex{helpdoc.py}) \\
+\bottomrule
+\end{longtable}

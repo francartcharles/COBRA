@@ -1,0 +1,181 @@
+\chapter{Installation and first steps}
+\label{ch:install}
+
+This chapter explains how to build the solver, install the Python layer and start the interface. Cobra is made of
+two programs that communicate through files: the \textbf{solver} (\file{src/}, modern Fortran with OpenMP, built
+with CMake into \file{build/cobra} or \file{build\textbackslash cobra.exe}) and the \textbf{Python package}
+\file{python/cobra} (case description, meshing, input files, graphical interface, post-processing). The interface
+writes \file{input.bin} in a job folder, launches the solver and reads back \file{results.bin}
+(Chapter~\ref{ch:architecture}).
+
+\section{Contents of the distribution}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Top-level files and folders.}\\
+\toprule
+Path & Content\\
+\midrule\endfirsthead
+\toprule
+Path & Content\\
+\midrule\endhead
+\bottomrule\endfoot
+\file{CMakeLists.txt} & build of the solver, of the meshing kernels and of the unit tests\\
+\file{src/} & Fortran sources of the solver (Appendix~\ref{app:files}); \file{src/vumat/} empty user-material stub and
+             \file{vaba\_param.inc}; \file{src/meshlib/} OpenMP meshing kernels\\
+\file{python/cobra/} & Python package (case, meshing, materials, interface \file{gui/}); \file{python/pyproject.toml}\\
+\file{lancer\_interface.py}, \file{lancer\_interface.bat} & start the interface (double-click under Windows)\\
+\file{creer\_raccourci.bat} & creates a ``Cobra'' shortcut with its icon on the Windows desktop\\
+\file{cobra\_job.py}, \file{cobra\_job.bat} & console mode: runs a saved case without the interface (Chapter~\ref{ch:scripting})\\
+\file{examples/} & Taylor bar script and its plotting script\\
+\file{tests/} & Fortran unit tests and Python test suite (Part~\ref{part:verification})\\
+\file{docs/} & this document (\file{docs/technical/}, LaTeX sources), material library, figures\\
+\end{longtable}
+}
+
+\section{Requirements}
+
+\begin{itemize}
+  \item A Fortran 2008 compiler with OpenMP: \textbf{gfortran} (version 10 or later; 13 and 14 are tested) or
+        \textbf{Intel ifx} (oneAPI, free). The legacy \code{ifort} still works but is no longer maintained by its
+        vendor.
+  \item \textbf{CMake} $\geq 3.18$ and a build tool (Ninja recommended, or Make / Visual Studio).
+  \item \textbf{Python} $\geq 3.9$ with \code{numpy} (required); \code{scipy} (k-d trees, free meshing of
+        sketches, integer programming of the partitions; strongly recommended); \code{matplotlib} (curve windows,
+        figures).
+  \item For the interface: \code{PySide6}, \code{pyvista}, \code{pyvistaqt}, \code{imageio} and
+        \code{imageio-ffmpeg} (MP4 export).
+  \item Optional: \code{gmsh} (Python module) for CAD files (STEP, IGES, BREP), free 3D meshing and the remeshing of
+        imported meshes.
+\end{itemize}
+
+\section{Building the solver}
+
+\subsection{Linux with gfortran}
+\begin{lstlisting}[language=bash]
+sudo apt install gfortran cmake ninja-build        # or the equivalent of your distribution
+cmake -S . -B build -G Ninja
+cmake --build build
+ctest --test-dir build                              # Fortran unit tests (element kernels)
+\end{lstlisting}
+
+\subsection{Intel ifx}
+Linux:
+\begin{lstlisting}[language=bash]
+source /opt/intel/oneapi/setvars.sh
+cmake -S . -B build -G Ninja -DCMAKE_Fortran_COMPILER=ifx
+cmake --build build
+\end{lstlisting}
+Windows: install Visual Studio (or the C++ \emph{Build Tools}, needed by the linker), then the Intel Fortran
+compiler, and open the ``Intel oneAPI command prompt for Intel 64'':
+\begin{lstlisting}
+cmake -S . -B build -G Ninja -DCMAKE_Fortran_COMPILER=ifx -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+\end{lstlisting}
+\file{CMakeLists.txt} chooses the options of each compiler: \code{-O3 -funroll-loops -march=native} (gfortran),
+\code{-O3 -xHost} / \code{/O3 /QxHost} (Intel); with Intel, temporary arrays larger than 64~KB are put on the heap
+(\code{-heap-arrays 64}), otherwise large models overflow the 1~MB stack of Windows.
+
+\subsection{CMake options}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{CMake options of the solver.}\\
+\toprule
+Option & Effect\\
+\midrule\endfirsthead
+\toprule
+Option & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+\code{-DCMAKE\_BUILD\_TYPE=Debug} & bounds checking and floating-point traps (development)\\
+\code{-DCOBRA\_OPENMP=OFF} & sequential build\\
+\code{-DCOBRA\_NATIVE=OFF} & portable binary (no optimisation for the local processor)\\
+\code{-DCOBRA\_VUMAT=file.for} & solver linked with a user material (done automatically by the interface in
+                                  \file{build\_vumat/}, Chapter~\ref{ch:vumat})\\
+\code{COBRA\_VUMAT\_FLAGS}, \code{COBRA\_VUMAT\_HEAP}, \code{COBRA\_VUMAT\_SAVE}, \code{COBRA\_VUMAT\_DEBUG},
+\code{COBRA\_VUMAT\_INCLUDES} & compilation of the user materials (set by the interface from the material
+                                options)\\
+\end{longtable}
+}
+
+\begin{caution}[Recompile after every update]
+The format of \file{input.bin} evolves with the code. After an update of the Fortran sources, rebuild with
+\code{cmake -{}-build build} (delete \file{build/} and \file{build\_vumat/} if in doubt). An interface newer than the
+solver usually shows up as a material test that disagrees with the theory or as a reading error at the start of the
+job.
+\end{caution}
+
+\section{Installing the Python package}
+
+\begin{lstlisting}[language=bash]
+pip install -e python                 # numpy only: scripts, console mode
+pip install -e "python[gui]"          # + PySide6, PyVista, pyvistaqt, imageio(-ffmpeg), SciPy, matplotlib
+pip install gmsh                      # optional: CAD import and free 3D meshing
+\end{lstlisting}
+The solver executable is searched in \file{build/}, then in the path given by the environment variable
+\code{COBRA\_EXE}.
+
+\paragraph{Compiled meshing kernels.} The build also produces \file{cobra\_meshlib.dll} (Windows) or
+\file{libcobra\_meshlib.so} (Linux), an OpenMP Fortran library called from Python (\code{ctypes}, module
+\file{meshkern.py}) for the heavy operations on large meshes: box generator, exact and one-point volumes, element
+quality, point location, faces and face matching. Without the library (not built, or \code{COBRA\_NO\_MESHLIB=1}),
+numpy implementations giving the same results are used. \code{COBRA\_MESHLIB} gives an explicit path. The status is
+shown in the status bar at start-up (``mesh kernels: Fortran/OpenMP, $n$ thread(s)'').
+
+\section{Starting the interface}
+
+\begin{lstlisting}[language=bash]
+cobra-gui                              # entry point installed by pip
+python -m cobra.gui [case.cobra.json]  # equivalent
+python lancer_interface.py [case.cobra.json] [--replay journal.rpy]
+\end{lstlisting}
+Under Windows, double-click \file{lancer\_interface.bat}; \file{creer\_raccourci.bat} creates a desktop shortcut with
+the Cobra icon. At start-up a dialog asks for the \textbf{model type} of the new case --- 3D, 2D planar or 2D
+axisymmetric --- or opens an existing case with \emph{Open a case\ldots} (its type is then the one saved in the file).
+The interface is in English, like the messages of the solver. The window opens maximised; F11 toggles full screen;
+\emph{View $\blacktriangleright$ Dark mode} (Ctrl+Shift+N) switches between the day and night themes (remembered).
+
+\section{Units}
+
+Cobra works in \textbf{consistent SI units} everywhere: m, kg, s, N, Pa, J, K. Densities are in kg/m$^3$, moduli in
+Pa ($210$~GPa $= 2.1\times10^{11}$), fracture energies in J/m$^2$, velocities in m/s. A mesh drawn in millimetres is
+converted by the scale factor of the import ($0.001$). The material forms accept MPa in the tables (a unit choice is
+offered) and the user materials may be written in the mm-t-s-MPa system (conversion at each call,
+Chapter~\ref{ch:vumat}); the model itself is always in SI.
+
+\section{Where Cobra stores its data}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Files written by Cobra outside the job folders.}\\
+\toprule
+Item & Location\\
+\midrule\endfirsthead
+\toprule
+Item & Location\\
+\midrule\endhead
+\bottomrule\endfoot
+Case & \file{name.cobra.json} where you save it (a copy is written in every job folder)\\
+Personal material library & \file{\%APPDATA\%\textbackslash cobra\textbackslash materials.json} (Windows),
+                            \file{\textasciitilde/.config/cobra/materials.json} (Linux, macOS); \code{COBRA\_MATDB}:
+                            another file (shared library)\\
+Job queue & \file{\textasciitilde/.cobra\_queue.json}\\
+Journal of the session & \file{cobra.rpy} in the current folder (previous session: \file{cobra\_previous.rpy});
+                         \code{COBRA\_JOURNAL}: another file, or \code{0} to disable\\
+Embedded files of self-contained cases & \file{cobra\_embedded} in the temporary folder;
+                                         \code{COBRA\_EMBED\_DIR}: another folder\\
+Solvers linked with user materials & \file{build\_vumat/} next to \file{build/}\\
+Display settings, theme, particle size & Qt settings of the user\\
+\end{longtable}
+}
+
+\section{Checking the installation}
+
+\begin{lstlisting}[language=bash]
+python examples/taylor_bar.py --threads 2       # Taylor bar, ~1 min: prints L/L0 = 0.679, D/D0 = 1.87
+python -m pytest tests -q                         # complete test suite (Part V); solver tests skipped if not built
+\end{lstlisting}
+The first command runs the reference case of Chapter~\ref{ch:tutorial}; its result must match
+Table~\ref{tab:taylor}. The status of the meshing kernels, of Gmsh and of the solver is shown in the status bar of the
+interface.

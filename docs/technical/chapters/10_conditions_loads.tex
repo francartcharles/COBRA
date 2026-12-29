@@ -1,0 +1,68 @@
+\chapter{Loads, Boundary Conditions and Rigid Bodies}
+\label{ch:loads}
+
+\section{Amplitudes}
+
+An amplitude is a table $(t_i, a_i)$ interpolated linearly, constant outside its interval
+(\src{cobra\_loads.f90}{amp\_value}, lines 48--78, bisection search); an analytical function of $t$ defined in the
+interface is sampled into a table by the Python side. A load without amplitude has $a = 1$.
+
+\section{Pressure and surface traction}
+
+Pressures act on faces (quadrangles or triangles) oriented outwards of their element and are \emph{follower} loads,
+recomputed at each step on the current geometry (\srcx{pressure_forces}, lines 82--109):
+\begin{equation}
+\bm S = \tfrac12\,\bm d_1\times\bm d_2, \qquad \bm f_\text{node} = -\frac{p\,a(t)\,\phi_f\,\bm S}{n_n},
+\end{equation}
+with $\bm d_1$, $\bm d_2$ the diagonals of a quadrangle (two edges of a triangle), $n_n$ the number of nodes of the face,
+$p > 0$ compressing the surface and $\phi_f$ the value of the spatial amplitude at the centre of the face (computed on the
+Python side: linear, spherical or cylindrical mapping and a formula). A surface traction uses the same support with a
+fixed unit direction $\bm e$: $\bm f_\text{node} = t\,a(t)\,\phi_f\,|\bm S|\,\bm e/n_n$ (only the area follows the
+geometry). The face of an eroded element no longer receives pressure.
+
+\section{Concentrated forces and gravity}
+
+\srcx{nodal_forces} (lines 112--132): a force vector per node (a total force is divided between the nodes by the
+interface), vectors per node (e.g.\ a moment distributed as a couple of forces), or gravity $\bm f = m_\text{node}\,
+\bm g\,a(t)$. External forces are evaluated at the end of each step on the current geometry and enter the
+accelerations (chapter~\ref{ch:time}).
+
+\section{Prescribed velocities}
+
+Boundary conditions are prescribed velocities on degrees of freedom (clamped, pinned and symmetry conditions are zero
+velocities; a ``rigid wall'' is a zero normal velocity), applied after each velocity update
+(\srcx{cobra_solver.f90::apply_velocity_bc}, lines 1009--1018), the prescribed degrees of freedom having a zero inverse
+mass. A condition may carry a time amplitude $a(t)$ (the tabulated amplitudes of the loads): its nominal value
+\code{bc\_v0} is then multiplied by $a(t^n + \Delta t/2)$ before each application (the velocities of the central
+difference scheme live at mid-step), $v^{n+\frac12} = v_0\,a(t^n + \Delta t/2)$, the displacement being the exact
+integral of the piecewise-linear velocity history up to $O(\Delta t^2)$; the rigid bodies driven by such a condition
+follow the same value (\code{fixbc}). Without amplitude the value is constant. The nominal values and amplitude indices
+are inherited by the nodes created by remeshing and saved in the restart files. The slave nodes of the ties are
+interpolated at the same time.
+
+\section{Rigid bodies and rigid couplings}
+\label{sec:rigid}
+
+A part declared rigid (and the node selections linked to their centre of mass by a fixed rotation) move as solids
+(\srcx{rigid_setup}, \srcx{rigid_sync}, \srcx{rigid_move}, lines 370--579):
+\begin{itemize}
+\item \textbf{projection of the velocities}: the linear and angular momentum of the nodes are conserved,
+  $\bm v_i = \bm v_c + \bm\omega\times(\bm x_i - \bm c)$; the kinetic energy removed by the projection is counted with the
+  contact energy;
+\item \textbf{positions} at the end of the step from those of the beginning: $\bm x_i = \bm c + \Delta t\,\bm v_c +
+  \bm R(\bm\omega\Delta t)(\bm x_i^n - \bm c)$ with the exact Rodrigues rotation (no drift of the shape);
+\item locked rotations: $\omega = 0$ about the locked axes and $\bm I_{ff}\bm\omega_f = \bm L_f$ about the free ones;
+  a boundary condition on one degree of freedom of one node of the body imposes that degree of freedom on the whole
+  body;
+\item a rigid part carries no stress; its elastic material only defines the time step (kept from the initial geometry)
+  and the contact stiffnesses. The contact impulses use the mass of the body.
+\end{itemize}
+
+\section{Limitations, assumptions and points to verify}
+
+\begin{itemize}
+\item Prescribed velocities are constant or follow a time amplitude evaluated at mid-step; a step of the amplitude produces a shock (start it at 0).
+\item Pressures are distributed equally to the nodes of each face ($\bm S/n_n$), which is exact for flat faces of
+  parallelogram shape and an approximation for warped faces.
+\item The external work uses the force of the beginning of the step (chapter~\ref{ch:time}).
+\end{itemize}

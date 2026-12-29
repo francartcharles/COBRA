@@ -1,0 +1,143 @@
+\chapter{Verification and validation}
+\label{ch:verification}
+
+Cobra is verified at four levels: unit tests of the element kernels (Fortran, \code{ctest}), single-element tests of
+every material law against its theoretical response (Chapter~\ref{ch:mattest}), the Python test suite (which runs the
+complete solver on small models with known answers), and reference benchmarks. All the results of this chapter are
+produced by tests of the distribution and can be reproduced:
+
+\begin{lstlisting}[language=bash]
+ctest --test-dir build                                  # element kernels
+python -m pytest tests -q                                 # complete suite (solver tests skipped if not built)
+python tests/test_solver.py                               # one module directly
+python examples/taylor_bar.py --refine 2 --threads 4      # Taylor bar, refined mesh
+\end{lstlisting}
+
+\section{Benchmarks with an exact or reference answer}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{8.2cm}>{\raggedright\arraybackslash}p{6.4cm}}
+\caption{Verification benchmarks of the test suite.}\label{tab:bench}\\
+\toprule
+Test & Result\\
+\midrule\endfirsthead
+\toprule Test & Result\\ \midrule\endhead
+\bottomrule\endfoot
+\multicolumn{2}{l}{\textbf{Elements and time integration}}\\
+Flanagan-Belytschko $\vect b = \partial V/\partial\vect x$ against $2\times2\times2$ Gauss integration (distorted
+hexahedra) & difference $< 10^{-12}$\\
+Patch test: linear velocity field reproduced (C3D8R, C3D4) & exact\\
+2D patch tests: homogeneous strain on a distorted mesh, CPE / CPS / CAX with 3, 4R and 4 nodes & elastic stresses
+exact (difference $< 2\times10^{-7}$)\\
+No hourglass mode activated by a linear field & exact\\
+Rigid translation of a distorted mesh & stresses $< 10^{-7}$~Pa\\
+Uniaxial compression wave: $\sigma_{zz} = -\rho c_d V$ behind the front & 0.04\,\% (C3D8R), 0.3\,\% (C3D4)\\
+C3D8: period of the first mode of a cantilever & identical to the numpy B-bar reference (critical step
+$\sqrt{3K/\rho}$)\\
+Cantilever $10\times1$ C3D8R (one element through the thickness), deflection / theory & enhanced hourglass 0.997
+(stiffness $q_s = 0.05$: 0.31; viscous: 35)\\
+Stiffness hourglass: pure hourglass mode of a free hexahedron & elastic oscillation, 95\,\% of the kinetic energy
+recovered; damped with viscous / combined\\
+Element colouring: no two elements of a colour share a node & verified\\
+Energy balance on the Taylor bar & drift $\approx 0.1$\,\%\\
+\multicolumn{2}{l}{\textbf{Materials}}\\
+Johnson-Cook: consistency of the radial return ($\sigma_\text{eq} = \sigma_y$) & difference $< 10^{-8}$\\
+Johnson-Cook failure, cube in uniaxial tension (triaxiality 1/3) & erosion at $\varepsilon_p = 0.4034$ for
+$\varepsilon_f = 0.4033$\\
+$\varepsilon_\text{max} = 0.2$ alone, uniaxial tension & erosion at $\varepsilon = 0.2004$\\
+Mie-Grüneisen, copper column on a rigid wall at 250~m/s & $\sigma_{zz} = -9.63$~GPa (theory $-9.66$), shock speed
+4339~m/s (theory 4312), energy drift 0.1\,\%\\
+User material J2 (\file{tests/vumat\_j2.for}) against the built-in law & stresses identical to $10^{-17}$; deletion at
+$\varepsilon_p = 0.05$ through the deletion SDV\\
+Single-element tests of every built-in law (hardenings, rate, softening, heating, EOS, hyperelasticity, orthotropy,
+failure), several rates and temperatures & solver follows the theoretical response (\file{test\_eltest.py})\\
+Cube crushed at prescribed velocity (material with failure) & element deleted at $V < 1$\,\% $V_0$, job completed\\
+\multicolumn{2}{l}{\textbf{Contact, tie, cohesive interfaces}}\\
+Tie between non-coincident meshes: transmitted wave & $\sigma = -\rho c V$ within 1\,\% in both parts, no
+reflection\\
+Hard contact between two bars: momentum & conserved to $10^{-9}$, penetration $\approx 1$~nm\\
+Penalty contact & penetration $\approx 0.7$\,\% of the element size\\
+Friction: block thrown obliquely on a plate & $\Delta v_t/\Delta v_n = 0.298$ for $\mu = 0.3$\\
+Deep initial overlap (block 1.5 elements into a thin plate) & detected, depth 1.5~mm towards the right face\\
+Small initial overlap repositioned & no penetration afterwards\\
+Self-contact: two pieces of the same part & no interpenetration; transmitted velocity identical to a contact between
+two parts ($-39.74$ / $-39.73$~m/s)\\
+Self-contact after erosion of a layer (crack) & lips touch and rebound (without: 382~$\mu$m crossing)\\
+Taylor bar with active self-contact & no spurious contact, identical result\\
+Erosion at impact: faces uncovered in the contact & 48 elements eroded, no node of the new surface in the target\\
+Cohesive interface: energies dissipated in modes I, II and mixed (BK) for an imposed separation & equal to $G_c\times$
+area\\
+2D cohesive interface & cohesive energy identical to 3D within 1\,\%\\
+\multicolumn{2}{l}{\textbf{Loads and conditions}}\\
+Step pressure on a column (uniaxial strain) & $\sigma_{zz} = -99.96$~MPa for $p = 100$~MPa; energy balance within
+0.7\,\% of the external work\\
+Force with a ramp amplitude on a free column & momentum = impulse within 0.13\,\%\\
+Prescribed velocity with a trapezoidal amplitude & nodal velocity = value $\times a(t)$, displacement = integral;
+restart in the plateau identical\\
+Initial temperature per part & exact\\
+Assembly: snap, face to face, distance & exact to $10^{-12}$~m\\
+Distortion control: free hourglass mode without hourglass control & minimum corner Jacobian $-1$ without, 0.100 with
+$r = 0.1$\\
+\multicolumn{2}{l}{\textbf{2D, axisymmetric and conversion}}\\
+2D plane-strain impact (hard contact) against the same 3D model (C3D8R blocked in $z$) & energy balance 0.995
+(CPE4R), rebound velocity within 3\,\% of 3D\\
+Axisymmetric Taylor bar CAX4R against the quarter cylinder C3D8R & final length and foot radius within 2\,\% / 3\,\%\\
+3D $\to$ axisymmetric conversion of a quarter cylinder impacting a plane & same displacements at the centre and edge
+of the free face as in 3D; total energy = 4 $\times$ that of the quarter\\
+\multicolumn{2}{l}{\textbf{Fracture}}\\
+Phase-field 2D (plane stress), stretched bar & band $d > 0.9$ at the centre, balance within 1\,\%\\
+Node splitting: glass bar whose halves leave at $\pm4.5$~m/s (C3D8 and CPS4); bar pulled at $\pm2.5$~m/s; restart;
+cohesive lips & complete crack planes at least two elements apart, no eroded element, balance $\leq 2.1$\,\% (impact)
+and $\leq 1.4$\,\% (tension), restart to $10^{-16}$, cohesive work $\leq G_f\times$ area\\
+2D phase-field local remeshing: bar pulled at $\pm1.5$~m/s (CPS4R / CPS3 / CAX4R), restored stiffness, symmetry +
+pressure on cut edges, restart, stress insertion with cohesive lips & two pieces, area conserved to $10^{-12}$, all
+inner edges paired, balance $\leq 0.2$\,\% (1.6\,\% with restored stiffness), restart to $3\times10^{-8}$\\
+Notched SiC plate impacted below the notch (Kalthoff type), stress insertion & straight crack at $\approx 70^\circ$,
+1000--1300~m/s, energy balance 0.2\,\%\\
+\multicolumn{2}{l}{\textbf{Meshing}}\\
+Perturbed meshes (cube, quarter cylinder, C3D8R and C3D4) & total volume conserved to $10^{-12}$, no inverted
+element; Taylor $L/L_0 = 0.679$ (as structured)\\
+Compiled meshing kernels against the numpy fallback & identical\\
+\end{longtable}
+
+\section{Taylor bar}
+
+The Taylor bar of Chapter~\ref{ch:tutorial} (Table~\ref{tab:taylor}) is converged with the mesh and consistent between
+hexahedra and tetrahedra: $L/L_0 = 0.679$ (C3D8R, 2\,400 and 19\,200 elements) and 0.680 (C3D4, 57\,600 elements);
+$D_\text{foot}/D_0 = 1.87$--1.90; energy drift $-0.10$\,\%. Hourglass controls (refinement 1): viscous $L/L_0 = 0.679$
+(hourglass energy 0.7\,\% of the internal energy), stiffness $q_s = 0.05$: 0.665 (1.5\,\%), combined: 0.666 (2.0\,\%).
+For a comparison with the experiment, see the original publication (Johnson and Cook, 1983).
+
+\section{Performance}
+
+Measured on a virtualised 2.1~GHz Xeon, 2 cores, gfortran 14 \code{-O3 -march=native}:
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lr}
+\toprule
+Case & Time / element / step\\
+\midrule
+C3D8R elastic, 1 thread & $\approx 300$~ns\\
+C3D8R elastic, 2 threads & $\approx 180$~ns\\
+C3D8R Johnson-Cook (extended plastic zone), 2 threads & $\approx 300$~ns\\
+823\,000 C3D8R, 2 threads, outputs included & $\approx 390$~ns\\
+\bottomrule
+\end{tabular}
+\caption{Solver throughput.}
+\end{table}
+
+Preparation of large meshes (same machine): exact volumes of 3.4~M C3D8R in 0.25~s with the compiled kernels (13.7~s
+with numpy), corner-Jacobian quality 0.11~s (18.4~s), faces and owners of 2~M C3D8R 1.8~s (12.6~s); 15.6~M C3D8R mesh +
+model + input file in 15~s and 2.3~GB (27~s and 4.1~GB with numpy). The incremental contact search divides the contact
+time by about 5 on a laminate of 10 plies + ceramic + projectile (144 pairs) and by 2.7 on 10 curved plates in general
+contact (90 pairs), with identical results. The packet size \code{NBLK} (\file{cobra\_kinds.f90}) can be tuned per
+processor (32 to 128).
+
+\section{Test suite}
+
+\input{chapters/_ref_tests}
+
+\section{Status of this edition}
+\label{sec:teststatus}
+
+\input{chapters/_test_status}

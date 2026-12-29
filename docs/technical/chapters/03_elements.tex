@@ -1,0 +1,439 @@
+\chapter{Element formulations}
+\label{ch:elements}
+
+\textbf{Main source files:} \file{cobra\_hex8r.f90} (C3D8R, 1170 lines), \file{cobra\_hex8.f90} (C3D8, 498 lines),
+\file{cobra\_tet4.f90} (C3D4, 238 lines), \file{cobra\_kinematics.f90} (strain increment, rotation, bulk viscosity,
+critical step), \file{cobra\_erosion.f90} (geometric erosion).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{elements.png}
+\caption{Integration points of the three solid elements (red). Local numbering: nodes 1--4 on the lower face
+(counter-clockwise seen from local $+z$), nodes 5--8 on the upper face.}
+\end{figure}
+
+All elements are \textbf{updated Lagrangian}: the kinematics are evaluated on the current geometry, the stress is the
+Cauchy stress, rotated objectively at each step. They share the same structure, processed packet by packet
+(\code{NBLK} elements of the same colour, Section~\ref{sec:colouring}):
+\begin{enumerate}
+  \item \emph{gather}: nodal coordinates $\vect x^{n+1} = \vect x_0 + \vect u^{n+1}$ and velocities
+        $\vect v^{n+\frac12}$ of the packet;
+  \item \emph{phase 1, kinematics at mid-step}: velocity gradient, strain increment, incremental rotation, rotation of
+        the stress and of the material axes;
+  \item \emph{phase 2, constitutive update} of the whole packet (built-in law or user subroutine), failure test;
+  \item \emph{phase 3, geometry at $t^{n+1}$}: volume, characteristic length, wave speed, critical step, bulk viscosity,
+        energies, internal forces (and hourglass forces for C3D8R);
+  \item \emph{scatter}: assembly of the nodal forces (conflict-free within a colour).
+\end{enumerate}
+
+\section{Kinematics shared by all elements}
+\label{sec:kinematics}
+
+\subsection{Mid-step configuration and velocity gradient}
+
+The strain rate is evaluated on the mid-step configuration
+$\vect x^{n+\frac12} = \vect x^{n+1} - \frac{\Delta t}{2}\vect v^{n+\frac12}$ (\src{cobra\_hex8r.f90}{hex8r\_chunk},
+phase 1, variable \code{hdt = 0.5\_dp*dt}). For the one-point hexahedron the velocity gradient is uniform:
+\begin{equation}
+\ten L = \frac{1}{V^{n+\frac12}}\sum_{a=1}^{8}\vect v_a\otimes\vect b_a(\vect x^{n+\frac12}),
+\qquad \vect b_a = \frac{\partial V}{\partial \vect x_a}
+\label{eq:Lgrad}
+\end{equation}
+(\code{l11 = sum(vx(k,:)*bx(k,:))/volm(k)}, etc.). The strain increment and the volumetric rate are
+\begin{equation}
+\Delta\ten\varepsilon = \sym(\ten L)\,\Delta t, \qquad \tr\ten D = L_{11} + L_{22} + L_{33}
+\end{equation}
+stored in Voigt order $(11,22,33,12,23,31)$ with \emph{tensor} shear components
+(\src{cobra\_kinematics.f90}{strain\_increment\_and\_rotation}).
+
+\subsection{Objective rotation (Hughes-Winget)}
+
+The stress of the previous step is rotated with the incremental rotation of Hughes and Winget,
+\begin{equation}
+\ten R = \left(\ten I - \tfrac12\ten W\Delta t\right)^{-1}\left(\ten I + \tfrac12\ten W\Delta t\right), \qquad
+\ten W = \skw(\ten L), \qquad \ten\sigma^n \leftarrow \ten R\,\ten\sigma^n\ten R^{\mathsf T}
+\label{eq:hw}
+\end{equation}
+which corresponds to the Jaumann objective rate integrated with the mid-point rule. The C3D8R element evaluates
+\eqref{eq:hw} in closed form as a Cayley transform: with $\vect a$ the axial vector of $\frac12\ten W\Delta t$,
+\begin{equation}
+\ten R = \ten I + \frac{2}{1+|\vect a|^2}\left(\ten A + \ten A^2\right), \qquad \ten A = [\vect a]_\times
+\end{equation}
+\begin{fortran}
+         ! Hughes-Winget rotation in closed form (Cayley transform):
+         ! A = W dt/2 skew-symmetric with axial vector a, R = I + 2/(1+|a|^2) (A + A^2)
+         a1 = 0.25_dp*(l32 - l23)*dt; a2 = 0.25_dp*(l13 - l31)*dt; a3 = 0.25_dp*(l21 - l12)*dt
+         fac = 2.0_dp/(1.0_dp + a1*a1 + a2*a2 + a3*a3)
+\end{fortran}
+The C3D8 and C3D4 elements call the general routine \code{strain\_increment\_and\_rotation}, which inverts
+$\ten I - \frac12\ten W\Delta t$ with \code{inv3}. The same rotation is applied to the material axes of orthotropic
+materials (\code{statev(4:12)}), to the local axes of user materials (\code{uax}) and to the accumulated hourglass
+forces of the stiffness control.
+
+\subsection{Deformation gradient}
+
+Hyperelastic laws and user materials need the deformation gradient. For the C3D8R element it is the mean gradient
+\begin{equation}
+\ten F = \frac{1}{V_0}\sum_a \vect x_a^{n+1}\otimes\vect b_a(\vect x_0)
+\end{equation}
+(``hyperelasticity: F = sum\_a x\_a (x) b0\_a / V0''); the C3D8 element computes it at each integration point with the
+F-bar correction (§\ref{sec:hex8}).
+
+\subsection{Density used by the material}
+
+The density passed to the law is the mid-step density $\rho = \rho_0V_0/V^{n+\frac12}$, except with an equation of
+state, where the density at the \emph{end} of the step is used:
+\begin{fortran}
+      ! Equation of state (total pressure function of the density): density at the END of the step. With the mid-step
+      ! density, the pressure would lag by half a step (negative viscosity, unstable).
+\end{fortran}
+
+\section{C3D8R: one-point hexahedron}
+\label{sec:hex8r}
+
+\subsection{Uniform gradient of Flanagan and Belytschko}
+
+The vectors $\vect b_a = \partial V/\partial\vect x_a$ are computed in closed form
+(\src{cobra\_hex8r.f90}{hex\_bvec}, \code{fb} and the permutation table \code{PERM}): for node 1,
+\begin{equation}
+\begin{split}
+b_{1x} = \tfrac{1}{12}\Big[&y_2\big((z_6-z_3)-(z_4-z_5)\big) + y_3(z_2-z_4) + y_4\big((z_3-z_8)-(z_5-z_2)\big)\\
+ &+ y_5\big((z_8-z_6)-(z_2-z_4)\big) + y_6(z_5-z_2) + y_8(z_4-z_5)\Big]
+\end{split}
+\end{equation}
+and the other components and nodes follow by cyclic permutation of the coordinates and of the node numbers. This gives
+the \emph{exact} volume of the trilinear hexahedron, $V = \frac13\sum_a\vect x_a\cdot\vect b_a$ (module header). The
+nodal forces of the stress are
+\begin{equation}
+\vect f_a = \ten\sigma_{\mathrm{eff}}\cdot\vect b_a, \qquad
+\ten\sigma_{\mathrm{eff}} = \ten\sigma - (q + p_{\mathrm{dc}})\,\ten I
+\label{eq:fhex}
+\end{equation}
+with $q$ the bulk viscosity (§\ref{sec:bulkvisc}) and $p_{\mathrm{dc}}$ the distortion-control pressure
+(§\ref{sec:distortion}):
+\begin{fortran}
+      ! Stress forces: f_a = sigma_eff . b_a   (sigma_eff = sigma - q I)
+            sold(1:3, k) = blk%stress(1:3, e) - q(k) - pdc(k)  ! sold reused for sigma_eff
+            sold(4:6, k) = blk%stress(4:6, e)
+      ...
+         fx(1:n, a) = sold(1, 1:n)*bx(1:n, a) + sold(4, 1:n)*by(1:n, a) + sold(6, 1:n)*bz(1:n, a)
+\end{fortran}
+
+\subsection{Characteristic length and wave speed}
+
+$l_e = V/A_{\max}$ with $A_{\max}$ the largest face area, each face being approximated by half the cross product of its
+diagonals (\code{area = 0.5*|d1 x d2|}). The wave speed is $c = \sqrt{M/\rho}$ with $M$ the elastic wave modulus of
+the material (\code{mat\_wave\_modulus}), the state-dependent modulus with an equation of state
+(\code{mat\_wave\_modulus\_state}), or the effective modulus of a user material (§\ref{sec:effwave}). With distortion
+control active and $V < r_{\mathrm{dc}}V_0$, $c$ is multiplied by $\sqrt{1 + r_{\mathrm{dc}}V_0/V}$ to account for
+the stiffness of the penalty.
+
+\subsection{Hourglass control}
+\label{sec:hourglass}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{hourglass.png}
+\caption{Hourglass mode of a one-point element: nodal velocities that produce no strain at the single integration
+point.}
+\end{figure}
+
+With one integration point, 12 velocity fields (4 shapes $\times$ 3 directions) produce no strain at the centre. Their
+base vectors are $\Gamma_{a\alpha}$ (\code{GAM0}, products $\eta\zeta$, $\xi\zeta$, $\xi\eta$, $\xi\eta\zeta$ of the
+natural coordinates of the nodes). Following Flanagan and Belytschko, they are made orthogonal to the linear field:
+\begin{equation}
+\gamma_{a\alpha} = \Gamma_{a\alpha} - \frac{1}{V}\Big(\sum_b\Gamma_{b\alpha}\vect x_b\Big)\cdot\vect b_a, \qquad
+\dot{\vect q}_\alpha = \sum_a \vect v_a\,\gamma_{a\alpha}
+\label{eq:hgmodes}
+\end{equation}
+and the resisting forces are $\vect f^{\mathrm{hg}}_a = \sum_\alpha \vect Q_\alpha\gamma_{a\alpha}$, with a generalised
+force $\vect Q_\alpha$ depending on the type (\code{blk\%hg\_type}, default \code{Control.hourglass\_type = "viscous"},
+$q_v = 0.1$, $q_s = 0.05$):
+
+\paragraph{Viscous.} $\vect Q_\alpha = C\,\dot{\vect q}_\alpha$ with
+\begin{equation}
+C = \frac{q_v\,\rho\,c\,V^{2/3}}{4}, \qquad C \leftarrow \min\left(C,\ \frac{0.5}{\Delta t\sum_a 1/m_a}\right)
+\end{equation}
+The cap is the stability limit of the explicit damper (source comment: ``beyond 2/dt the explicit integration
+diverges\dots Capped at 0.5/dt (sub-critical damping over one step): no effect in a sound mesh, active on light nodes'').
+The nodal masses in the cap are bounded below by $\frac18\rho_0V_0$.
+
+\paragraph{Stiffness.} An elastic force accumulated incrementally and rotated with the material:
+\begin{equation}
+\vect Q^{n+1}_\alpha = \ten R\,\vect Q^n_\alpha + \kappa\,\dot{\vect q}_\alpha\Delta t, \qquad
+\kappa = r\,q_s\,M\,\frac{\sum_a|\vect b_a|^2}{3V}
+\end{equation}
+where $M$ is the wave modulus and $r\in[r_{\min},1]$ the optional tangent ratio (below). The \emph{combined} type sums
+the viscous and stiffness forces.
+
+\paragraph{Tangent scaling and secant rule.} With \code{hourglass\_tangent} the stiffness follows the actual tangent
+shear modulus of the material: $r = G_t/G$ is estimated from the deviatoric stress and strain increments of the step,
+\begin{equation}
+2G_t = \frac{\Delta\ten s : \Delta\ten e}{\Delta\ten e : \Delta\ten e}, \qquad r = \min\big(\max(G_t/G, r_{\min}), 1\big)
+\end{equation}
+smoothed in time (\code{hg\_relax}: fast follow-up of decreases, recovery limited to \code{hg\_rec} $=10^{-3}$ per step).
+When the stiffness decreases, the stored forces are scaled by $k_{\mathrm{new}}/k_{\mathrm{old}}$ (``secant rule''),
+so that a softening material does not give back more hourglass energy than it received. With a phase-field part the
+stiffness is further multiplied by the degradation $g(d)$.
+
+\paragraph{Enhanced (assumed strain).} \code{hourglass\_enhanced} expresses the 12 modes in the orthonormal frame of
+the element (axes from the mean derivatives $\partial\vect x/\partial\xi$, $\partial\vect x/\partial\eta$,
+$\partial\vect x/\partial\zeta$, half-lengths $a$, $b$, $c$) and derives the generalised forces from the energy of
+assumed hourglass strain fields without spurious shear:
+\begin{itemize}
+  \item bending patterns ($\zeta$, $\eta$, $\xi$): pairs of modes coupled by Poisson's effect with the plane-stress modulus
+        $E' = E/(1-\nu^2)$, e.g. for the $\zeta$ pattern
+        $\partial E/\partial p_{12} = \frac{V}{3}E'\,(\varepsilon_1 + \nu\varepsilon_2)/a$ with
+        $\varepsilon_1 = p_{12}/a$, $\varepsilon_2 = p_{21}/b$;
+  \item warping modes: shear energies with the modulus $G$;
+  \item the $\xi\eta\zeta$ mode: $E\,(p/a)^2$ terms with weight $V/9$.
+\end{itemize}
+$E$ and $\nu$ come from the bulk and shear moduli of the material ($\nu$ clamped to $[0, 0.499]$), or from the wave
+modulus with $\nu = 0.3$. The forces are accumulated in the element frame (objective). For user materials with an
+orthotropic reference stiffness the same energies are built from the compliance expressed in the element frame
+(\code{ortho\_hg}). This control reproduces exactly the bending of a rectangular element, hence the recommendation of
+one element through the thickness of plies.
+
+The hourglass energy is integrated as $\Delta E_{\mathrm{hg}} = \Delta t\sum_\alpha\big(C|\dot{\vect q}_\alpha|^2 +
+\frac12(\vect Q^n_\alpha + \vect Q^{n+1}_\alpha)\cdot\dot{\vect q}_\alpha\big)$.
+
+\subsection{Distortion control}
+\label{sec:distortion}
+
+Optional per part (\code{blk\%dc}, ratio $r_{\mathrm{dc}}$):
+\begin{enumerate}
+  \item compression penalty when $V/V_0 < r_{\mathrm{dc}}$:
+        $p_{\mathrm{dc}} = M\,(r_{\mathrm{dc}}V_0/V - 1)$, added to the pressure in \eqref{eq:fhex} and counted in the
+        hourglass energy;
+  \item additional hourglass stiffness when the smallest corner Jacobian ratio
+        $r_{\min} = \min_a \det(\vect e_1,\vect e_2,\vect e_3)/V$ (edges from each corner) is below $r_{\mathrm{dc}}$:
+        \begin{equation}
+        k_{\mathrm{dc}} = k_f\,M\,\frac{\sum_a|\vect b_a|^2}{3V}\,\min\!\left(\frac{r_{\mathrm{dc}} - r_{\min}}{r_{\mathrm{dc}}},
+        1\right)
+        \end{equation}
+        applied incrementally on the hourglass modes (no force jump at activation), with the critical step reduced by
+        $\sqrt{1 + k_f\min(\cdot,1)}$ and the same secant rule when it decreases.
+\end{enumerate}
+
+\section{C3D8: fully integrated hexahedron with selective B-bar}
+\label{sec:hex8}
+
+\begin{codewarning}[Module header (reproduced verbatim)]
+\small\itshape
+Selective reduced integration of the volumetric part (B-bar, Hughes 1980): at each point, the volumetric strain rate
+is replaced by the element average (exact volume rate of the trilinear hexahedron), the deviatoric part is integrated
+with the 8 points. [...] No volumetric locking (plasticity, nearly incompressible materials, equations of state) and no
+zero-energy mode: no hourglass control is needed. Like any fully integrated linear element, it is stiff in bending
+(parasitic shear): several elements through the thickness are required.
+\end{codewarning}
+
+\paragraph{Gradients.} \src{cobra\_hex8.f90}{hex8\_grad} evaluates at the 8 Gauss points
+$\boldsymbol\xi_g = (\pm1,\pm1,\pm1)/\sqrt3$ (point $g$ next to node $g$, unit weights) the Jacobian
+$\ten J_g = \sum_a\vect x_a\otimes\partial N_a/\partial\boldsymbol\xi$, its adjugate and determinant, and
+\begin{equation}
+\vect b_{ag} = \det\ten J_g\,\nabla N_a(\boldsymbol\xi_g) = \frac{\partial V_g}{\partial\vect x_a}, \qquad
+V_g = \det\ten J_g, \qquad \sum_g\vect b_{ag} = \vect b_a,\ \sum_g V_g = V
+\end{equation}
+(the adjugate avoids a division until the end).
+
+\paragraph{B-bar strain rate.} At each point the volumetric part of the velocity gradient is replaced by the element
+mean:
+\begin{equation}
+\ten L_g \leftarrow \ten L_g + \frac{\tr\bar{\ten L} - \tr\ten L_g}{3}\,\ten I, \qquad
+\tr\bar{\ten L} = \frac{1}{V}\sum_a\vect v_a\cdot\vect b_a
+\end{equation}
+\begin{fortran}
+            if (bbar) then  ! volumetric rate of the element (selective integration)
+               tr = Lg(1, 1) + Lg(2, 2) + Lg(3, 3)
+               do i = 1, 3
+                  Lg(i, i) = Lg(i, i) + (trb - tr)/3.0_dp
+               end do
+            end if
+\end{fortran}
+Each point carries its own material state in the companion ``point block'' \code{blk\%gp} (point $g$ of element $e$ at
+index $8(e-1)+g$): stress, state variables, user SDVs. It is rotated with its own $\ten R_g$.
+
+\paragraph{Forces.} With $\ten s_g$ the deviatoric stress of point $g$ and $\bar p$ the volume mean of the pressure,
+\begin{equation}
+\vect f_a = \sum_g \ten s_g\cdot\vect b_{ag} - (\bar p + q + p_{\mathrm{dc}})\,\vect b_a, \qquad
+\bar p = \frac{1}{V}\sum_g V_g\,p_g
+\end{equation}
+
+\paragraph{F-bar.} For hyperelastic laws and user materials the deformation gradient of each point is corrected,
+$\ten F_g \leftarrow (\bar J/J_g)^{1/3}\ten F_g$ with $\bar J = V/V_0$.
+
+\paragraph{Element values.} The per-element arrays of the block hold the volume-weighted average of the points
+(\code{hex8\_avg}): outputs, erosion criteria, phase-field driving energy, conversion to SPH and remeshing read the
+element average. The critical step uses the characteristic length of the C3D8R with a wave speed raised to
+$c_d\max\!\left(1, \sqrt{3K/M}\right)$, $M = K + \frac43 G$: the highest frequency of the $2\times2\times2$ element
+(bending / hourglass-like modes, B-bar) is $2\sqrt{3K/\rho}/l_e$ for a cube, i.e. a stable step
+$l_e/c_d\,\sqrt{(1-\nu)/(1+\nu)}$ (0.73 $l_e/c_d$ for $\nu = 0.3$, 0.59 for $\nu = 0.49$; flatter elements come
+closer to $l_e/c_d$); with the plain one-point estimate the element was unstable (free element in an hourglass-like
+mode, cantilever period 28\,\% too short). Without a known shear modulus (user material without elastic constants)
+the factor is $\sqrt3$. Erosion deletes the element and its 8 points (\code{hex8\_kill}).
+
+\paragraph{Failure.} Element deleted at the first failed point (default) or, with the part option
+\code{point\_deletion = all}, failed points deactivated and element deleted when its 8 points have failed, or,
+with \code{point\_deletion = split}, no deletion: node splitting (Chapter~\ref{ch:failure}, also for the fully
+integrated quadrilaterals).
+
+\paragraph{Switch.} \code{COBRA\_C3D8\_BBAR=0} disables the B-bar (plain full integration, ``diagnostic only, locks
+in plasticity'').
+
+\section{C3D4: constant-strain tetrahedron}
+\label{sec:tet4}
+
+\src{cobra\_tet4.f90}{tet\_bvec} gives $\vect b_a = \partial V/\partial\vect x_a$ and the signed volume from the edge
+vectors $\vect d_i = \vect x_{i+1} - \vect x_1$:
+\begin{equation}
+\vect b_2 = \tfrac16\,\vect d_2\times\vect d_3,\quad \vect b_3 = \tfrac16\,\vect d_3\times\vect d_1,\quad
+\vect b_4 = \tfrac16\,\vect d_1\times\vect d_2,\quad \vect b_1 = -(\vect b_2+\vect b_3+\vect b_4),\quad
+V = \vect d_1\cdot\vect b_2
+\end{equation}
+The strain is constant (no hourglass mode); the characteristic length is the smallest height
+$l_e = 3V/A_{\max}$. The module header warns: ``element stiff in bending and prone to volumetric locking in isochoric
+plasticity''.
+
+\section{2D and axisymmetric elements}
+\label{sec:el2d}
+
+\textbf{Source file:} \file{cobra\_el2d.f90} (routines \src{cobra\_el2d.f90}{el2d\_chunk},
+\src{cobra\_el2d.f90}{el2d\_points}, \src{cobra\_el2d.f90}{mat\_points}, \src{cobra\_el2d.f90}{el2d\_mass}).
+The model type (\code{model\_dim} of \file{cobra\_kinds.f90}: 0 = 3D, 1 = planar, 2 = axisymmetric) is the 12th
+real of the control record of \file{input.bin} (format version 24); each 2D block carries its formulation
+(\code{pmode}: 1 plane strain, 2 plane stress, 3 axisymmetric) and its thickness. Nodes keep three coordinates with
+$z = 0$; the out-of-plane velocity is set to zero after the boundary conditions. Element types: \code{ETYPE\_TRI3}
+(CPE3, CPS3, CAX3), \code{ETYPE\_QUAD4R} (CPE4R, CPS4R, CAX4R) and \code{ETYPE\_QUAD4} (CPE4, CPS4, CAX4, $2\times2$
+points stored in a companion point block as for C3D8). Nodes are counter-clockwise in the $(x, y)$ plane; in
+axisymmetric models $x = r \ge 0$ and $y$ is the axis, and every extensive quantity refers to the full $360^\circ$
+body.
+
+\paragraph{Point integrals.} For a point $g$ of area $A_g$, $\vect b_{ag} = A_g \nabla N_a$ (exact for the triangle
+and the one-point quadrilateral, Jacobian of the bilinear map at the Gauss points otherwise). The weight is
+$W_g = A_g t$ (planar; plane stress: $t = t_0\,h/h_0$, thickness ratio kept per element) or $W_g = 2\pi r_g A_g$
+(axisymmetric, $r_g$ = radius of the area centroid of the point, so that $\sum_g W_g$ is the exact volume of
+revolution). The internal forces are
+\begin{equation}
+\vect f_a = \sum_g \frac{W_g}{A_g}\begin{pmatrix}\sigma_{11} b_{1} + \sigma_{12} b_{2}\\
+\sigma_{12} b_{1} + \sigma_{22} b_{2}\end{pmatrix}_{ag} + \sum_g W_g\,\sigma_{33}\,\frac{N_a(\xi_g)}{\bar r_g}\,
+\vect e_r \quad\text{(axisymmetric)},
+\end{equation}
+with $\bar r_g = \sum_a N_a(\xi_g) x_a$, the radius interpolated like the radial velocity: the hoop strain rate is
+$D_{33} = \bar v_r/\bar r_g$, $\bar v_r = \sum_a N_a v_{ra}$, so that the hoop term is work-conjugate to it and a
+homogeneous radial expansion $u_r = \varepsilon r$ gives exactly $D_{33} = D_{11}$ on any distorted mesh (patch
+test). $F_{33} = \bar r_g/\bar r_{g0}$.
+
+\paragraph{Full integration.} CPE4 / CAX4: $2\times2$ points, state per point, selective B-bar: the volumetric part
+of the in-plane (and hoop, axisymmetric) strain increment is replaced by its weighted mean over the element
+($\text{ndv} = 2$ in plane strain, 3 in axisymmetry), as for C3D8; the plane stress CPS4 does not need it (no
+volumetric constraint). Critical step: as for the C3D8, the highest frequency of the $2\times2$ element exceeds
+that of the one-point element; the wave speed is raised to $c_d\sqrt{\min(\max(2K_2/M, 1), 2)}$ with
+$K_2 = M - G$ ($K_2/M = 1 - G/(\rho c_d^2)$), the one-point estimate being unstable at a step scale of 0.9.
+
+\paragraph{Plane stress.} The out-of-plane strain increment $\Delta\varepsilon_{33}$ is solved at each point so that
+$\sigma_{33} = 0$: secant iteration (at most \code{PS\_MAXIT} = 6 material calls), the stress, state variables, SDV,
+energies and $F$ of the material call being restored before each new trial; the final $\sigma_{33}$ is set to 0 and
+the thickness ratio is updated with $\exp(\Delta\varepsilon_{33})$ (element average). VUMATs are always called with
+\code{ndir = 3}, \code{nshr = 3} (out-of-plane shears zero).
+
+\paragraph{Masses.} Lumped: equal shares $\rho \sum_g W_g / n$ (planar); axisymmetric: row sums
+$m_a = \rho\,2\pi\int N_a r\,\mathrm{d}A$ (exact, the nodes of the axis keep a mass). The radial velocity of the
+nodes of the axis is prescribed to zero by the Python layer (\code{Model.axis\_nodes}).
+
+\paragraph{Hourglass of the one-point quadrilateral.} Hourglass vector $\vect\gamma = \vect\Gamma -
+\frac{1}{A}(\vect\Gamma\cdot\vect x)\,\vect b$, $\vect\Gamma = (1, -1, 1, -1)$ (Flanagan-Belytschko 2D); viscous force
+$q_v\,\rho c\,W/\sqrt{A}/2$ times the hourglass velocity (capped for stability), stiffness force from the accumulated
+generalised force (rotated with the element) with $\kappa = q_s M (W/A)\,\sum b^2 / (2A)$; the ``enhanced'' type is
+replaced by the stiffness type.
+
+\paragraph{Characteristic length.} $l_e = 2A/l_{\max}$ (triangle), $A/l_{\max}$ (quadrilateral).
+
+\paragraph{Contact, loads and cohesive interfaces.} 2D faces are edges $(a, b)$; contact facets are degenerate
+triangles $(a, b, b)$ whose closest point is computed on the segment (weights on $a$ and $b$ only, otherwise the
+effective mass of the impulse is wrong and energy is created), outward normal $(\Delta y, -\Delta x)/l$. Pressures:
+$\frac12$ of $p\,l\,t$ per node (planar), consistent $2\pi l\,(2r_a + r_b)/6$ (axisymmetric). Cohesive springs: local
+frame (tangent, normal) of the segment, tributary areas = edge length $\times$ thickness or $2\pi r\,\mathrm{d}s$.
+Phase field: Laplacian of the triangle (1 point) and of the quadrilaterals ($2\times2$ points, no zero-energy mode of
+$d$), weights $t$ or $2\pi r$ (\src{cobra\_phasefield.f90}{elem\_lap\_2d}); local remeshing in 2D: Chapter~\ref{chap:phasefield} (triangles).
+
+\section{Bulk viscosity}
+\label{sec:bulkvisc}
+
+\src{cobra\_kinematics.f90}{bulk\_viscosity} adds to the pressure the classical linear plus quadratic artificial
+viscosity:
+\begin{equation}
+q = -b_1\,\rho\,c\,l_e\,\tr\ten D + \rho\,\big(b_2\,l_e\,\min(\tr\ten D, 0)\big)^2
+\end{equation}
+with $(b_1, b_2) = (0.06, 1.2)$ by default (\code{Control.bulk\_viscosity}). $q > 0$ in compression; the linear term
+also acts in expansion. Its power is integrated as $\Delta E_{\mathrm{visc}} = -q\,\tr\ten D\,\Delta t\,V$. For user
+materials with an orthotropic reference stiffness the linear term uses the modulus of the plane wave actually loaded,
+$M(\vect n) = \vect n\vect n:\ten C:\vect n\vect n$ estimated by a Rayleigh quotient on the strain increment, instead of
+the maximum (fibre) modulus used for the critical step (source comment: ``with $C_{33}\ll C_{11}$\dots the maximum
+modulus damped the through-thickness waves $\sim\sqrt{C_{11}/C_{33}}$ times too much'').
+
+\section{Internal energy}
+
+The internal energy increment uses the trapezoidal rule on the stress (rotated old stress and new stress) and the
+mid-step volume:
+\begin{equation}
+\Delta E_{\mathrm{int}} = \tfrac12 V^{n+\frac12}\left(\ten\sigma^n_{\mathrm{rot}} + \ten\sigma^{n+1}\right):\Delta\ten\varepsilon
+\end{equation}
+\begin{fortran}
+eint = eint + 0.5_dp*volm(k)*(sum((sold(1:3,k)+stress(1:3,e))*deps(1:3,k)) + 2*sum(...(4:6)))
+\end{fortran}
+(the factor 2
+accounting for the tensor shear components). With phase-field degradation the degraded stresses are used.
+
+\section{Geometric erosion}
+\label{sec:geomerosion}
+
+Independently of the material law, \src{cobra\_erosion.f90}{erosion\_check} deletes an element when one of the
+optional criteria of its part is met (``equivalent of the ERODE / TSMIN criteria\dots''):
+\begin{enumerate}
+  \item geometric critical step $l_e/c < $ \code{ero\_dtr} $\times$ its initial value (crushed or distorted element);
+  \item $V/V_0 <$ \code{ero\_jmin} or $V/V_0 >$ \code{ero\_jmax};
+  \item von Mises stress or $|p|$ above \code{ero\_smax} (diverging law);
+  \item hexahedra: minimum normalised corner Jacobian $\det(\vect e_1,\vect e_2,\vect e_3)/(|\vect e_1||\vect e_2||\vect e_3|)$,
+        relative to its initial value, below \code{ero\_jc} (shear distortion or constant-volume hourglass mode, ``which
+        $V/V_0$ and the critical time step do not see'').
+\end{enumerate}
+The first triggering of each criterion is reported once per block; cumulative counts are printed at the end of the run
+and on massive erosion events.
+
+\section{File / routine summary}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Computation & File & Routine\\
+\midrule
+$\vect b_a$, exact volume of the hexahedron & \file{cobra\_hex8r.f90} & \code{hex\_bvec}, \code{hex\_bvec\_v}\\
+C3D8R packet & \file{cobra\_hex8r.f90} & \code{hex8r\_chunk}\\
+Enhanced hourglass & \file{cobra\_hex8r.f90} & \code{hourglass\_enhanced}, \code{ortho\_hg}\\
+Characteristic length & \file{cobra\_hex8r.f90}, \file{cobra\_tet4.f90} & \code{hex\_char\_length}, \code{tet\_char\_length}\\
+Gauss gradients of the C3D8 & \file{cobra\_hex8.f90} & \code{hex8\_grad}\\
+C3D8 packet, B-bar, F-bar & \file{cobra\_hex8.f90} & \code{hex8\_chunk}, \code{hex8\_avg}\\
+C3D4 & \file{cobra\_tet4.f90} & \code{tet\_bvec}, \code{tet4\_chunk}\\
+Strain increment, rotation & \file{cobra\_kinematics.f90} & \code{strain\_increment\_and\_rotation}\\
+Bulk viscosity, critical step & \file{cobra\_kinematics.f90} & \code{bulk\_viscosity}, \code{crit\_dt}\\
+Geometric erosion & \file{cobra\_erosion.f90} & \code{erosion\_check}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+  \item \src{cobra\_kinematics.f90}{inv3} divides the adjugate by the determinant without testing it, although its
+        comment states ``Ainv = 0 if A is singular''. For the Hughes-Winget rotation the matrix
+        $\ten I - \frac12\ten W\Delta t$ is never singular (its determinant is $1 + |\vect a|^2$), but other callers
+        must not rely on the comment.
+  \item The face area entering $l_e$ of the hexahedron is approximated by half the cross product of the diagonals,
+        exact for planar faces only.
+  \item The viscous hourglass coefficient is capped by a stability limit that depends on the nodal masses: on light
+        nodes the effective coefficient is lower than the requested $q_v$.
+  \item The enhanced hourglass control uses isotropic $E$, $\nu$ derived from the bulk and shear moduli of the
+        material; for hyperelastic or EOS materials these are initial moduli.
+  \item The C3D8 element uses the critical step of the C3D8R (same characteristic length), stated to be within about 1\,\%.
+  \item The C3D4 element has no nodal-pressure averaging in the solver: for isochoric plasticity a fine mesh is
+        required (locking).
+\end{itemize}

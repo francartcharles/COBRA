@@ -1,0 +1,189 @@
+\chapter{Case file format (.cobra.json)}
+\label{ch:ref:case}
+
+A case is a JSON dictionary saved as \file{name.cobra.json}; it holds everything needed to rebuild the model, and a
+copy is written in every job folder. Old cases are migrated when they are opened (\src{case.py}{migrate}). Lengths are
+in metres and all quantities in SI units. Every item of the lists \code{parts}, \code{interactions}, \code{bcs},
+\code{initial\_velocities}, \code{initial\_temperatures}, \code{loads} and \code{sets} accepts \code{"enabled":
+false} (kept in the case, ignored by the analysis). The defaults of every section are generated from the code in
+Chapter~\ref{ch:ref:defaults}.
+
+\section{Top level}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Top-level keys of a case.}\\
+\toprule
+Key & Content\\
+\midrule\endfirsthead
+\toprule
+Key & Content\\
+\midrule\endhead
+\bottomrule\endfoot
+\code{model\_type} & \code{"3D"} (default), \code{"2D"} (planar) or \code{"AXI"} (axisymmetric: $x$ = radius, $y$ =
+                     axis)\\
+\code{parts} & list of parts (Section~\ref{sec:case:parts})\\
+\code{materials} & dictionary name $\to$ modular law (Section~\ref{sec:case:materials})\\
+\code{interactions}, \code{interaction\_properties} & ties, contacts, general contacts, cohesive interfaces and their
+                     shared properties (Section~\ref{sec:case:interactions})\\
+\code{bcs}, \code{initial\_velocities}, \code{initial\_temperatures} & conditions
+                     (Section~\ref{sec:case:conditions})\\
+\code{loads}, \code{amplitudes} & loads and time amplitudes (Section~\ref{sec:case:loads})\\
+\code{sets} & node and element sets (Section~\ref{sec:case:sets})\\
+\code{control} & job settings (Section~\ref{ref:control})\\
+\code{workdir} & job folder, relative to the case file\\
+\code{embedded\_files} & files stored in a self-contained case (zlib + base64), referenced as
+                         \code{embedded:<hash>/<name>}\\
+\end{longtable}
+}
+
+\paragraph{Example} (default case: Taylor bar, material abridged):
+\begin{lstlisting}
+{"model_type": "3D",
+ "parts": [{"name": "Bar", "material": "OFHC copper",
+            "sources": [{"source": "generator", "generator": "quarter_cylinder",
+                         "params": {"R": 0.00381, "L": 0.0254, "n_core": 4, "n_ring": 4, "n_z": 50},
+                         "element": "C3D8R"}],
+            "translate": [0.0, 0.0, 0.0], "merge_tol": 1e-09}],
+ "materials": {"OFHC copper": {"family": "metal", "rho": 8960.0, "T0": 298.0,
+     "elasticity": {"model": "isotropic", "params": {"E": 124e9, "nu": 0.34}},
+     "hardening": {"model": "ludwik", "params": {"A": 90e6, "B": 292e6, "n": 0.31}},
+     "rate": {"model": "johnson_cook", "params": {"C": 0.025, "epsdot0": 1.0}},
+     "softening": {"model": "johnson_cook", "params": {"m": 1.09, "Tref": 298.0, "Tmelt": 1356.0}},
+     "heating": {"model": "adiabatic", "params": {"Cp": 383.0, "chi": 0.9}},
+     "network": {"model": "none", "params": {}}, "eos": {"model": "none", "params": {}},
+     "failure": {"model": "none", "params": {}}, "damage": {"model": "none", "params": {}}}},
+ "bcs": [{"name": "Symmetry x=0", "kind": "xsymm", "dofs": "x", "value": 0.0,
+          "selection": {"type": "plane", "axis": "x", "value": 0.0, "tol": 1e-09}},
+         {"name": "Rigid wall z=0", "kind": "zsymm", "dofs": "z", "value": 0.0,
+          "selection": {"type": "plane", "axis": "z", "value": 0.0, "tol": 1e-09}}],
+ "initial_velocities": [{"name": "Projectile", "selection": {"type": "all"}, "velocity": [0.0, 0.0, -190.0]}],
+ "initial_temperatures": [], "interactions": [],
+ "control": {"t_end": 8e-05, "n_frames": 40, "dt_scale": 0.9, "hourglass_type": "viscous", "hourglass": 0.1,
+             "hourglass_stiffness": 0.05, "bv1": 0.06, "bv2": 1.2, "threads": 0, "output_mode": "count",
+             "output_dt": 2e-06},
+ "workdir": "runs/gui_case"}
+\end{lstlisting}
+
+\section{Parts}
+\label{sec:case:parts}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{11.0cm}}
+\toprule
+Key & Content\\
+\midrule\endhead
+\code{name}, \code{material} & name of the part, key of \code{materials}\\
+\code{sources} & list of geometry / mesh sources; several sources are \textbf{merged} into one mesh (coincident nodes
+                 within \code{merge\_tol})\\
+\code{meshed} & \code{false}: geometry only (meshed in the Mesh tab or at run time)\\
+\code{transforms} & list of \code{\{"type": "translate", "vector": [...]\}} and \code{\{"type": "rotate", "origin",
+                    "axis", "angle"\}} (degrees) applied in order (assembly); older cases: \code{translate}\\
+\code{merge\_tol} & node merge tolerance (m)\\
+\code{rigid} & rigid body\\
+\code{integration} & \code{"reduced"} (C3D8R) or \code{"full"} (C3D8)\\
+\code{point\_deletion}, \code{split}, \code{partial\_hourglass} & deletion rule of fully integrated elements, node
+                    splitting options, hourglass of partly failed elements\\
+\code{hourglass} & \code{\{"type", "qv", "qs", "tangent", "tangent\_min"\}}: own hourglass control (otherwise the
+                   job setting)\\
+\code{distortion} & ratio $r$ of the distortion control (0: off)\\
+\code{erosion} & geometric erosion \code{\{"dt\_ratio", "jmin", "jmax", "smax", "jcorner"\}}\\
+\code{formulation}, \code{sph} & \code{"sph"} (absent: finite elements); SPH settings and \code{failed} particles\\
+\code{erosion\_to\_sph} & eroded elements converted to SPH particles\\
+\code{phase\_field} & phase-field settings (\code{"enabled"} and the keys of Section~\ref{ref:phasefield})\\
+\code{orientation} & skeleton line of the material orientation\\
+\code{plane}, \code{thickness} & 2D planar models: \code{"strain"} or \code{"stress"}, out-of-plane thickness (m)\\
+\code{features} & datum planes and pockets of a sketched part (\code{"suppressed"} flag each)\\
+\bottomrule
+\end{longtable}
+
+\paragraph{Sources.}
+\begin{itemize}
+  \item \code{\{"source": "generator", "generator": "box" | "quarter\_cylinder" | "rectangle", "params": \{\ldots\},
+        "element": "C3D8R"\}} (generators of Section~\ref{ref:meshing}).
+  \item \code{\{"source": "sketch", "sketch": \{"entities": [\ldots], "unit": "mm"\}, "feature": \{\ldots\},
+        "element", "mesh\_type", "sizing", "element\_size", \ldots\}}: entities \code{\{"type": "line", "p1", "p2"
+        [, "construction": true]\}}, \code{\{"type": "arc", "p1", "p2", "pm"\}}, \code{\{"type": "circle", "c",
+        "r"\}} in sketch coordinates $(u, v)$ (m); shape \code{\{"type": "extrude", "direction": "x"|"y"|"z",
+        "depth"\}} (sketch plane perpendicular: Z $\to (x, y)$, X $\to (y, z)$, Y $\to (x, z)$), \code{\{"type":
+        "revolve", "plane": "XY"|"YZ"|"XZ", "axis": \{"p1", "p2"\}, "angle"\}} or a sweep along a path; mesh keys:
+        \code{mesh\_type}, \code{n\_plan}, \code{n\_path}, \code{element\_size}, \code{sizing}, \code{edge\_seeds},
+        \code{edge\_bias}, \code{path\_seeds}, \code{path\_cuts}, \code{cuts} (partitions), \code{hybrid\_threshold},
+        \code{perturbation}, \code{seed}, \code{radial\_*}, \code{smoothing}, \code{refine}, \ldots
+  \item \code{\{"source": "inp", "path": "a.inp", "instance": "Part-1-1" | null, "scale": 0.001\}} and
+        \code{\{"source": "npz", "path": "m.npz", "scale": 1.0\}}: imported meshes (optional \code{"remesh"}).
+  \item \code{\{"source": "cad", "path": "part.step", "mesh\_size", "element", "cad\_mesh"\}}: CAD geometry.
+  \item \code{\{"source": "composite", \ldots\}}: laminate built from a base ply (lay-up, axes, interfaces).
+\end{itemize}
+
+\section{Materials}
+\label{sec:case:materials}
+
+\code{\{"family", "rho", "T0", "description", <category>: \{"model": <key>, "params": \{\ldots\}\}, \ldots\}} with
+the categories \code{elasticity}, \code{hardening}, \code{rate}, \code{softening}, \code{network}, \code{heating},
+\code{eos}, \code{failure}, \code{damage} (models and parameters in Chapter~\ref{ch:ref:materials}). Every failure
+model carries \code{eps\_max}. User materials: \code{\{"family": "user", "rho", "T0", "vumat": \{\ldots\}\}}
+(Section~\ref{ref:vumatdefaults}).
+
+\section{Interactions}
+\label{sec:case:interactions}
+
+\code{\{"name", "type": "tie" | "contact" | "general" | "cohesive", "master": <part>, "slave": <part>, <parameters>,
+"property": <name>\}}; the parameters are those of Section~\ref{ref:interactions}. General contacts have \code{parts}
+instead of master / slave. \code{interaction\_properties}: \code{\{"name", "kind": "contact" | "cohesive",
+<parameters>\}}; an interaction with a \code{property} takes its behaviour from it.
+
+\section{Conditions}
+\label{sec:case:conditions}
+
+\begin{itemize}
+  \item Boundary conditions: \code{\{"name", "kind", "selection", "dofs": "xyz", "value", "amplitude": "",
+        "rdofs": ""\}} (kinds in Section~\ref{ref:conditions}; \code{value} and \code{amplitude} for prescribed
+        velocities: $v(t) = \text{value}\times a(t)$; \code{dofs} / \code{rdofs}: blocked translations / rotations of
+        a displacement / rotation condition).
+  \item Initial velocities: \code{\{"name", "selection", "velocity": [vx, vy, vz]\}} (applied in order).
+  \item Initial temperatures: \code{\{"name", "selection", "T"\}}.
+\end{itemize}
+
+\paragraph{Node selections} (optional key \code{"part"} restricting to one part):
+\begin{lstlisting}
+{"type": "all"}                                   {"type": "part", "name": "..."}
+{"type": "plane", "axis": "x"|"y"|"z", "value": 0.0, "tol": 1e-9}
+{"type": "box", "min": [x, y, z], "max": [x, y, z]}
+{"type": "cylinder", "axis": "z", "radius_min": 0.0, "radius_max": 1.0}
+{"type": "nset", "name": "Part.NSET"}
+{"type": "nodes", "ids": [...], "nnode": N}       (mouse selection; renumbered when parts are disabled)
+\end{lstlisting}
+
+\section{Loads and amplitudes}
+\label{sec:case:loads}
+
+\begin{lstlisting}
+{"name", "kind": "pressure", "value": p, "surface": {...}, "amplitude": "", "spatial": {...}}
+{"name", "kind": "traction", "value": t, "direction": [dx, dy, dz], "surface": {...}}
+{"name", "kind": "force", "vector": [fx, fy, fz], "distribution": "total"|"per_node", "selection": {...},
+ "amplitude": "ramp"}
+{"name", "kind": "moment", "vector": [mx, my, mz], "selection": {...}}
+{"name", "kind": "gravity", "vector": [gx, gy, gz], "selection": {...}}
+\end{lstlisting}
+Surfaces: \code{\{"type": "seed", "point": [x, y, z], "angle": 30\}} (faces propagated from the face nearest to the
+point while the angle between adjacent faces stays below \code{angle}) or \code{\{"type": "nodes", "selection":
+\{\ldots\}\}} (faces whose nodes are all selected), optionally restricted to a part. Spatial amplitude:
+\code{\{"mapping": "none"|"linear"|"radial"|"cylindrical", "origin", "direction", "expr"\}} evaluated at the centre
+of each face.
+
+Amplitudes: \code{\{"name", "type": "table", "data": [[t0, a0], [t1, a1], \ldots]\}} (linear interpolation, constant
+outside) or \code{\{"name", "type": "expression", "expr": "sin(2*pi*1e4*t)"\}} (functions in
+Section~\ref{ref:conditions}).
+
+\section{Sets}
+\label{sec:case:sets}
+
+{\sloppy\code{\{"name", "kind": "node", "selection": \{\ldots\}\}} or \code{\{"name", "kind": "element", "selection",
+"rule": "all"|"any", "output\_dt": 1e-7, "outputs": ["MISES", "PEEQ"]\}}; \code{output\_dt} $> 0$: own history output
+in \file{sethist.bin}; \code{outputs}: its fields (absent: those of the job). The indices are frozen at launch in
+\file{sets.npz}.\par}
+
+\section{Defaults generated from the code}
+\label{ch:ref:defaults}
+
+\input{chapters/_ref_defaults}

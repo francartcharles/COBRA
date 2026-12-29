@@ -1,0 +1,106 @@
+\chapter{Inputs, Outputs and Restart Files}
+\label{ch:io}
+
+All the files exchanged between the Python package and the solver are binary ``stream'' files in native byte order,
+written and read without external library (\filex{cobra_io.f90}, \filex{cobra_restart.f90}, \filex{model.py},
+\filex{results.py}). This chapter gives their layout as implemented.
+
+\section{Input file \texorpdfstring{\codex{input.bin}}{input.bin}}
+
+Written by \srcx{model.py::Model.write}, read by \srcx{cobra_io.f90::read_input} (lines 32--387). Header: the magic
+string \varx{COBRAIN2} and the version (23; a different version stops the solver with the advice to rebuild it). Then,
+in this order:
+\begin{enumerate}
+\item control parameters (10 reals: end time, time-step factor, output interval, \dots);
+\item nodes: their number, initial coordinates \varx{x0} and initial velocities \varx{v};
+\item materials: for each, its name, density and initial temperature, then a list of modules (category, model code,
+  number of parameters, parameters) --- the records produced by \srcx{materials.py::to_records}
+  (chapter~\ref{ch:postprocessing});
+\item element blocks: type, number of elements, material, connectivity, optional initial temperatures, optional
+  initial material axes per element (orthonormal or not), hourglass and distortion-control settings, and for SPH blocks
+  the particle volumes, smoothing lengths and viscosity settings;
+\item boundary conditions (node, degree of freedom, prescribed velocity, amplitude index, 0 = constant);
+\item tie constraints (slave nodes, master triangles, weights), cohesive interfaces (parameters, slaves, triangles,
+  weights, tributary areas), contact pairs (parameters and sides);
+\item amplitudes, pressures, concentrated forces;
+\item optional sections (absent from older files): contacts between SPH particles, phase-field settings and blocks,
+  sets with their own history output (a negative count announces a per-set output mask), rigid bodies, rigid couplings.
+\end{enumerate}
+
+\section{Results \texorpdfstring{\codex{results.bin}}{results.bin}}
+
+Opened by \srcx{open_results} (lines 465--503), one frame written by \srcx{write_frame} (lines 527--590):
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{\begin{tikzpicture}[cell/.style={draw=gray!60,minimum height=6.5mm,font=\scriptsize\ttfamily,inner sep=2pt,anchor=west},
+  hdr/.style={cell,fill=blue!8}, frm/.style={cell,fill=orange!8}]
+\node[hdr,text width=19mm] (h1) at (0,0) {COBRARS7};
+\node[hdr,text width=36mm,right=0pt of h1] (h2) {1, nnode, nelem, nblock};
+\node[hdr,text width=34mm,right=0pt of h2] (h3) {nblock x (etype, nel)};
+\node[hdr,text width=24mm,right=0pt of h3] (h4) {nsdv, outmask};
+\node[frm,text width=14mm] (f1) at (0,-1.0) {1, t};
+\node[frm,text width=24mm,right=0pt of f1] (f2) {U (3, nnode)};
+\node[frm,text width=34mm,right=0pt of f2] (f3) {nodal channels (nnode)};
+\node[frm,text width=37mm,right=0pt of f3] (f4) {element channels (nelem)};
+\node[frm,text width=19mm,right=0pt of f4] (f5) {SDV};
+\node[font=\scriptsize,anchor=west] at (0,-1.7) {frame: repeated for each output time; all values float32 except
+  t (float64) and the integer flags; end of file marked by a 0 flag};
+\end{tikzpicture}}
+\caption{Layout of \codex{results.bin}.}
+\end{figure}
+
+\begin{itemize}
+\item header: \varx{COBRARS7}, version, numbers of nodes, elements and blocks, the type and size of each block, the
+  number of VUMAT state variables written, and the output mask (bits \varx{OUT_*} of \filex{cobra_model.f90}, lines 30--35);
+\item each frame: a flag 1 and the time, the displacements, then the chosen nodal channels in the order V1--V3,
+  A1--A3, CF1--CF3 (contact forces, accumulated over the output step), the chosen element channels S11\dots S31,
+  MISES, PRESS, TRIAX, LODE, LODET, PEEQ, TEMP, STATUS, DAMAGE, EEFF, then the rates EPDOT, EEDOT and DENS, and the SDV
+  block (NaN for elements without VUMAT); element values are written in the original element order
+  (\varx{eoffset + orig(e)});
+\item a restart appends frames to the existing file (truncated at the restart time by the interface).
+\end{itemize}
+The invariants MISES, PRESS, TRIAX, LODE, LODET are computed from the stress (\srcx{stress_invariants}, lines 794--815);
+\filex{results.py} recomputes them from the components when all six are written. A frame has a fixed size for a given
+mask, which allows \srcx{results.py::Results} to read any frame, or only selected entities (indexed reading, chapter
+\ref{ch:postprocessing}), directly by offset.
+
+\section{Other result files}
+
+\begin{itemize}
+\item \filex{history.csv}: global history (chapter~\ref{ch:time}, \S\ref{sec:energy});
+\item \filex{sethist.bin} (\varx{COBRASH3}): sets with their own output interval; header (number of sets, global mask,
+  number of SDVs), then for each set its interval, numbers of nodes and elements, \emph{its own output mask}, node and
+  element numbers; then records (set number, time, U of its nodes, its chosen nodal and element channels) whenever a set
+  is due (\srcx{open_sethist}, \srcx{write_sethist}, lines 603--716). The steps are shortened to land on the due times as
+  for the frames. A continued run appends its records after the file has been truncated at the restart time
+  (\srcx{_truncate_sethist}: records written after it and the end marker removed); the reader also skips an end marker
+  followed by records and replaces the records of a set whose time is not after the new one, so files continued by
+  older versions (marker left in the middle) are read entirely;
+\item \filex{cohesive.bin} (\varx{COBRACZ2}): per interface the slave nodes, master triangles and weights, then the damage
+  of each slave node per frame;
+\item \filex{remesh.bin}: local remeshing events (new nodes with sources and weights, created or modified elements);
+\item \filex{mesh.npz}, \filex{sets.npz}: mesh and frozen set definitions written by the Python side at launch.
+\end{itemize}
+
+\section{Restart files}
+
+\filex{cobra_restart.f90}: complete state of the computation at a given time, read back after the construction of the
+model from the \emph{same} \filex{input.bin}. Written: nodal kinematics, masses (SPH created by erosion), the state of each
+block (stresses, state variables, VUMAT SDVs, eroded elements, hourglass, distortion, SPH, phase-field), cohesive
+interfaces, contact state (friction), rigid bodies, particle contacts, history sets and the variables of the time loop
+(step, energies, critical steps, frame count). The contact search caches are not written: the surfaces are rebuilt and
+a full search is done at the first step.
+
+Format: \varx{COBRARST}, version, numbers of nodes, elements and blocks, time, scalars, then the arrays (allocated flag,
+rank, dimensions, values) and \varx{COBRAEND} at the end (complete file). Two alternating files
+(\filex{restart_1.bin}, \filex{restart_2.bin}): an interrupted write always leaves the previous one valid.
+
+\section{Limitations, assumptions and points to verify}
+
+\begin{itemize}
+\item Native byte order and versioned layouts: the Python package and the solver must come from the same version;
+  restart files can only be read by the same solver version and with the same \filex{input.bin}.
+\item Results are written in single precision (float32), the time in double precision.
+\item Contact forces (CF) are only computed at output steps and set-history steps, to save time.
+\end{itemize}

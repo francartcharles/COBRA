@@ -1,0 +1,208 @@
+\chapter{Modular material framework}
+\label{ch:material}
+
+\textbf{Main source file:} \file{cobra\_material.f90} (969 lines). \textbf{Related files:} \file{cobra\_mat\_elastic.f90},
+\file{cobra\_mat\_eos.f90}, \file{cobra\_mat\_plastic.f90}, \file{cobra\_mat\_thermal.f90} (the modules),
+\file{materials.py} (Python registry, mirror of the Fortran codes).
+
+\section{A material is a product of modules}
+
+The module header of \file{cobra\_material.f90} defines the organisation:
+\begin{fortran}
+!> Constitutive law made of independent modules:
+!>
+!>   elasticity        (cobra_mat_elastic)  : isotropic, hyperelastic (neo-Hooke, Mooney-Rivlin...), orthotropic
+!>   equation of state (cobra_mat_eos)      : pressure function of the density (polynomial, Mie-Grueneisen)
+!>   hardening         (cobra_mat_plastic)  : H(eps_p, p, D) - Ludwik, Voce, G'Sell-Jonas, JH-2...
+!>   rate              (cobra_mat_plastic)  : R(epsdot_p)    - Johnson-Cook, Cowper-Symonds, power law
+!>   softening         (cobra_mat_thermal)  : Theta(T)
+!>   heating           (cobra_mat_thermal)  : dT(sigma_y, dgam)
+!>   failure           (this module)        : criterion -> erosion of the element
+!>
+!> sigma_y = H * R * Theta; generic J2 radial return (safeguarded Newton).
+\end{fortran}
+A material (\code{material\_t}) holds the reference density $\rho_0$, the initial temperature $T_0$ and one model per
+category. Each category has a code shared with the Python registry (\code{CAT\_ELASTIC = 1}, \code{CAT\_HARDENING = 2},
+\code{CAT\_RATE = 3}, \code{CAT\_SOFTENING = 4}, \code{CAT\_HEATING = 5}, \code{CAT\_EOS = 6}, \code{CAT\_FAILURE = 7},
+\code{CAT\_USER = 8}, \code{CAT\_DAMAGE = 9}, \code{CAT\_NETWORK = 10}). The input file lists, for each material, records
+\code{(category, model, np, p(1:np))}, dispatched by \src{cobra\_material.f90}{mat\_add\_module} to the initialisation
+routine of the module. On the Python side, \src{materials.py}{CATEGORIES} describes every model with its code, label and
+ordered parameter list; \src{materials.py}{to\_records} writes the parameters \emph{in list order} into \code{p(:)},
+which is the contract between both sides.
+
+\section{State variables}
+\label{sec:statev}
+
+Every integration point carries \code{NSV = 27} state variables:
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{clX}
+\toprule
+Index & Name & Meaning\\
+\midrule
+1 & $\varepsilon_p$ & accumulated equivalent plastic strain (PEEQ)\\
+2 & $T$ & temperature\\
+3 & $D$ & damage of the strength models (JH-1/JH-2/JHB) or Johnson-Cook failure indicator\\
+4--12 & $\ten Q$ & material axes (columns), orthotropic materials, rotated with the material; deletion flag of user
+materials in 4\\
+13 & $\varepsilon_{\mathrm{eff}}$ & accumulated effective strain $\sum\sqrt{\frac23\dev\Delta\ten\varepsilon:\dev\Delta\ten\varepsilon}$
+(erosion criterion $\varepsilon_{\max}$)\\
+14 & $E$ & internal energy per unit initial volume (Mie-Grüneisen)\\
+15 & & damage initiated (0/1, damage evolution)\\
+16 & $W$ & energy absorbed since initiation (J/m$^3$)\\
+17 & $D_{\mathrm{evo}}$ & evolution damage (real stress $=(1-D)\,\ten\sigma_{\mathrm{eff}}$)\\
+18 & $\dot\varepsilon_p$ & equivalent plastic strain rate of the last step\\
+19 & $\dot\varepsilon_{\mathrm{eff}}$ & effective strain rate $\sqrt{\frac23\dev\ten D:\dev\ten D}$ of the last step\\
+20 & $\varepsilon_v^p$ & plastic volumetric strain (Drucker-Prager dilatancy; elastic density of the EOS)\\
+21 & $\rho$ & current density (DENS output)\\
+22--27 & $\ten\sigma_R$ & stress of the hyperelastic network in parallel (polymers, Voigt), rotated with the stress (Section~\ref{sec:coop})\\
+\bottomrule
+\end{tabularx}
+\caption{State variables per integration point (\src{cobra\_material.f90}{NSV}, \code{SV\_*}).}
+\end{table}
+They are initialised by \code{mat\_init\_state} (zero, $T = T_0$, $\rho = \rho_0$, initial material axes from the
+elastic parameters, or the per-element axes of composite plies read from the input file).
+
+\section{Update sequence of a packet}
+\label{sec:matupdate}
+
+The element routines call \src{cobra\_material.f90}{mat\_update} with a packet of $n \le$ \code{NBLK} points, the
+time step, the density, the strain increments (tensor Voigt), the rotated stresses and the state variables (and $\ten F$
+when \code{mat\_needs\_F}). The call tree is:
+\begin{center}
+\begin{tikzpicture}[font=\small, node distance=4mm and 6mm,
+  b/.style={draw, rounded corners=2pt, fill=blue!4, align=left, text width=10.5cm}]
+\node[b] (a) {\code{mat\_update}: Mie-Grüneisen energy predictor $E^*$, then};
+\node[b, below=of a] (b) {\code{mat\_update\_core}: damage evolution wrapper (effective stress restored $\to$ law $\to$
+initiation, absorbed energy, $D$, degradation)};
+\node[b, below=of b] (c) {\code{mat\_update\_eff}: (0) effective strain; (1) elasticity; (2) equation of state; (3) J2
+plastic correction; (4) strength damage and Johnson-Cook indicator};
+\node[b, below=of c] (d) {\code{jc\_nonplastic}: Johnson-Cook failure without plasticity; then \code{mat\_rates}
+(rates 18, 19) and Mie-Grüneisen energy corrector $E^{n+1}$};
+\draw[-{Latex}] (a) -- (b); \draw[-{Latex}] (b) -- (c); \draw[-{Latex}] (c) -- (d);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Step 0: accumulated effective strain}
+If a failure model is defined:
+\begin{equation}
+\varepsilon_{\mathrm{eff}} \leftarrow \varepsilon_{\mathrm{eff}} + \sqrt{\tfrac23\,\dev\Delta\ten\varepsilon:\dev\Delta\ten\varepsilon}
+\end{equation}
+``whatever the elasticity model''; every failure model ends with the parameter $\varepsilon_{\max}$ beyond which the
+point is eroded (``avoids very distorted elements, then negative volumes, which stop the computation'').
+
+\subsection{Step 1: elasticity}
+Hyperelastic models compute the \emph{total} Cauchy stress from $\ten F$ (Section~\ref{sec:hyper}); without an
+equation of state the update ends there (no plasticity for hyperelastic laws). Isotropic and orthotropic hypoelasticity
+add an elastic increment to the rotated stress (elastic predictor), scaled by the temperature factor
+$f_E = E(T)/E_0$ when it differs from 1 (Section~\ref{sec:ET}):
+\begin{fortran}
+            fe(k) = elastic_temp_factor(mat%el, statev(2, k))
+            if (fe(k) == 1.0_dp) then
+               call elastic_trial(mat%el, deps(:, k), stress(:, k))
+            else  ! E(T): increment with the moduli at the current temperature
+               ds = 0.0_dp
+               call elastic_trial(mat%el, deps(:, k), ds)
+               stress(:, k) = stress(:, k) + fe(k)*ds
+            end if
+\end{fortran}
+
+\subsection{Step 2: equation of state}
+With an equation of state the hydrostatic part of the trial stress is \emph{replaced} by the pressure of the EOS,
+function of the compression $\mu = \rho\,e^{\varepsilon_v^p}/\rho_0 - 1$ (plastic dilatancy removed) and, for
+Mie-Grüneisen, of the internal energy (Section~\ref{sec:eos}):
+\begin{equation}
+\ten\sigma \leftarrow \dev\ten\sigma - p_{\mathrm{EOS}}(\mu, E)\,\ten I
+\end{equation}
+
+\subsection{Step 3: plastic correction}
+If a hardening model is defined, the J2 radial return of Chapter~\ref{ch:plasticity} is applied (isotropic
+elasticity), or its generalisation for orthotropic elasticity (closest-point return in the material axes), or the
+Drucker-Prager return with dilatancy.
+
+\subsection{Step 4: damage of the strength models and failure indicators}
+After a plastic increment $\Delta\gamma > 0$, the damage of JH-1, JH-2 and JHB and the Johnson-Cook failure indicator
+are accumulated (Chapter~\ref{ch:failure}).
+
+\subsection{Rates}
+\src{cobra\_material.f90}{mat\_rates} stores the plastic strain rate $\dot\varepsilon_p = \max(\varepsilon_p^{n+1} -
+\varepsilon_p^n, 0)/\Delta t$ and the effective strain rate
+$\dot\varepsilon_{\mathrm{eff}} = \sqrt{\frac23\dev\Delta\ten\varepsilon:\dev\Delta\ten\varepsilon}/\Delta t$
+(fields EPDOT and EEDOT).
+
+\section{Flow stress and scope of the factors}
+\label{sec:flowstress}
+
+\src{cobra\_material.f90}{flow\_stress} returns $\sigma_y(\varepsilon_p + \Delta\gamma, \Delta\gamma/\Delta t, T, p, D)$
+and its derivative with respect to $\Delta\gamma$, used by the Newton iterations:
+\begin{equation}
+\sigma_y = H(\varepsilon_p + \Delta\gamma, p, D)\;R\!\left(\frac{\Delta\gamma}{\Delta t}\right)\;\Theta(T), \qquad
+\frac{d\sigma_y}{d\Delta\gamma} = \left(H'R + H\frac{R'}{\Delta t}\right)\Theta
+\end{equation}
+For the linear, Ludwik, Voce and piecewise-linear hardening laws, the factors $R$ and $\Theta$ can be restricted to one
+term of $H = H_0 + (H - H_0)$ (``scope'' parameters \code{R\_on\_ep}, \code{T\_on\_ep}: 0 both terms, 1 the
+$\varepsilon_p$ term only, 2 the initial term only):
+\begin{equation}
+\sigma_y = H_0\,R_0\,\Theta_0 + (H - H_0)\,R_e\,\Theta_e
+\end{equation}
+with $R_0 = 1$ when the rate acts on the $\varepsilon_p$ term only, $R_e = 1$ when it acts on the initial term only,
+and the same for $\Theta$. For the Zerilli-Armstrong laws the rate and the temperature enter the law itself
+(\code{za\_stress}), and \code{theta} carries the temperature.
+
+\section{Wave modulus}
+\label{sec:wavemodulus}
+
+The critical step uses $c = \sqrt{M/\rho}$ (Section~\ref{sec:dtcrit}):
+\begin{itemize}
+  \item hypoelastic isotropic and hyperelastic: $M = K + \frac43G$ with the initial moduli
+        (\code{elastic\_wave\_modulus});
+  \item orthotropic: maximum over all the propagation directions $\vect n$ of the largest eigenvalue of the Christoffel
+        tensor $\Gamma_{ik} = C_{ijkl}n_jn_l$ (\code{christoffel\_max}, 4000 directions, computed once); it is at least
+        $\max(C_{11}, C_{22}, C_{33})$ and exceeds it when the shear moduli are high;
+  \item polynomial EOS: $M = \max(K_1, K) + \frac43G$; Mie-Grüneisen: $M = \max(\rho_0C_0^2, K) + \frac43G$ at the
+        initial state, and in the current state (\code{mat\_wave\_modulus\_state})
+        $M = \max\big((1+\mu)\,\partial p/\partial\mu, K\big) + \frac43 G$, the tangent being a central finite difference
+        with $h = 10^{-4}$ (\code{eos\_bulk});
+  \item user material with an orthotropic reference stiffness: the largest eigenvalue of the Christoffel tensor over all
+        directions (\code{wref}), and the effective modulus of Section~\ref{sec:effwave}.
+\end{itemize}
+
+\section{Python registry and validation}
+
+\file{materials.py} mirrors the Fortran codes (``Modular constitutive laws (mirror of src/cobra\_mat\_*.f90), sorted by
+family''): \code{CATEGORIES} (models and ordered parameters), \code{FAMILIES} (models offered for metals, polymers,
+ceramics, elastomers, composites, other), \code{normalize} (completion with default values),
+\code{validate} (admissibility: positive moduli, Poisson's ratio in $]-1, 0.5[$, $T_{\mathrm{melt}} > T_{\mathrm{ref}}$,
+monotonic tables, positive bulk moduli\dots), \code{to\_records} (records of the input file) and
+\code{flow\_formula\_html} (the boxed formula of the interface). The interface also offers the single-element test of
+Chapter~\ref{ch:mattest}, which compares the solver with an independent Python integration of the same equations.
+
+\section{File / routine summary}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Computation & File & Routine\\
+\midrule
+Records of a material & \file{cobra\_material.f90} & \code{mat\_add\_module}\\
+Packet update & \file{cobra\_material.f90} & \code{mat\_update}, \code{mat\_update\_core}, \code{mat\_update\_eff}\\
+Flow stress, scopes & \file{cobra\_material.f90} & \code{flow\_stress}\\
+Wave modulus & \file{cobra\_material.f90} & \code{mat\_wave\_modulus}, \code{mat\_wave\_modulus\_state}\\
+Rates & \file{cobra\_material.f90} & \code{mat\_rates}\\
+State initialisation & \file{cobra\_material.f90} & \code{mat\_init\_state}\\
+Registry, validation, records & \file{materials.py} & \code{CATEGORIES}, \code{validate}, \code{to\_records}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+  \item Hyperelastic laws without an equation of state return before the plastic correction: a hardening model given
+        together with a hyperelastic elasticity is ignored (the elastomer family offers no hardening; the ``other''
+        family does not prevent the combination).
+  \item The wave modulus of the hyperelastic laws is the initial $K + \frac43\mu_0$: strongly stiffening laws (Gent near
+        locking, Arruda-Boyce, tabulated curves with a steep upturn) increase the real wave speed, which the critical
+        step does not follow; the factor $f$ must be reduced in that case.
+  \item The parameters are positional: a change of order in \code{CATEGORIES} without the same change in the Fortran
+        initialisation silently changes the meaning of the values (the single-element tests are the safeguard).
+\end{itemize}

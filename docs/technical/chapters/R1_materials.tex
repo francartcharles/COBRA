@@ -1,0 +1,28 @@
+\chapter{Material models: parameter catalogue}
+\label{ch:ref:materials}
+
+This chapter lists every material model available in Cobra with all its parameters: key (as stored in the case
+file), meaning, unit and default value. It is generated from the registry \src{materials.py}{CATEGORIES}, which also
+generates the forms of the interface, so it is exactly what the interface offers. A material is the combination of a
+family (which only filters the forms), a density $\rho$ (kg/m$^3$), an initial temperature $T_0$ (K) and one model per
+category (Chapter~\ref{ch:material}):
+\[
+\sigma_y = H(\varepsilon_p, p, D)\cdot R(\dot\varepsilon_p)\cdot\Theta(T),
+\]
+with the elasticity (or hyperelasticity), the equation of state for the pressure, the optional hyperelastic network in
+parallel, the heating, the failure criterion (initiation) and the optional damage evolution. Every failure model also
+has the maximum erosion strain \code{eps\_max} (cumulated effective strain beyond which the element is deleted
+whatever the physical criterion). Parameters of type \emph{choice} are menus; \emph{table} parameters are lists of
+points. The theory of each model is in Chapters~\ref{ch:elasticity} to~\ref{ch:failure}.
+
+\section{Models per family}
+
+\input{chapters/_ref_families}
+
+\input{chapters/_ref_materials}
+
+\section{User materials}
+
+A user material (family \code{user}) has no model per category: its behaviour is the VUMAT subroutine, with the
+settings of Section~\ref{ref:vumatdefaults} (file, units, $E$, $\nu$, NSTATEV, deletion SDV, PROPS, optional
+orthotropic reference stiffness). See Chapter~\ref{ch:vumat}.

@@ -1,0 +1,116 @@
+\chapter{Tutorial: the Taylor bar}
+\label{ch:tutorial}
+
+The Taylor test --- a copper cylinder fired against a rigid wall --- is the reference case of Cobra: it is the default
+case of the interface, the example script of the distribution and a verification case (Part~\ref{part:verification}).
+This chapter builds it step by step in the interface, then in a script, and shows how to read the results.
+
+\paragraph{Data (Johnson \& Cook 1983, case ``Cu-D'').} OFHC copper cylinder, length $L_0 = 25.4$~mm, diameter
+$D_0 = 7.62$~mm, impact velocity $V_0 = 190$~m/s, initial temperature 298~K, smooth rigid wall. Johnson-Cook law:
+$E = 124$~GPa, $\nu = 0.34$, $\rho = 8960$~kg/m$^3$, $A = 90$~MPa, $B = 292$~MPa, $n = 0.31$, $C = 0.025$
+($\dot\varepsilon_0 = 1$~s$^{-1}$), $m = 1.09$, $T_\text{ref} = 298$~K, $T_\text{melt} = 1356$~K, $C_p = 383$~J/kg/K,
+Taylor-Quinney coefficient $\chi = 0.9$. A quarter of the bar is modelled (symmetry planes $x = 0$ and $y = 0$);
+the wall is a zero normal velocity on the face $z = 0$.
+
+\section{In the interface}
+
+\begin{enumerate}
+  \item \textbf{New case.} Start Cobra and choose the \emph{3D} model type (or \emph{File $\blacktriangleright$ New case}).
+  \item \textbf{Part} (Parts tab). \emph{Add geometry\ldots}: in the sketcher choose the template \emph{quarter disk},
+        radius 3.81~mm (sketch unit mm), then the shape \emph{Extrude along Z}, depth 25.4~mm. The part appears
+        unmeshed, with its exact volume ($2.896\times10^{-7}$~m$^3$ for the quarter) in the table. (Cases built by
+        scripts, such as \src{case.py}{default\_case}, may use the quarter-cylinder generator instead; such parts
+        stay editable in the Part window.)
+  \item \textbf{Mesh} (Mesh tab). \emph{Edit mesh\ldots}: elements C3D8R, structured mesh, 4 elements on the radius
+        of the core, 4 in the ring, 50 along the axis (or a target size of 0.5~mm); \emph{Mesh preview} gives the
+        numbers of nodes and elements; validate, then \emph{Mesh selected parts}. Keep the default viscous hourglass
+        control.
+  \item \textbf{Material} (Materials tab). \emph{From library\ldots}, family \emph{Metals}, preset ``OFHC copper
+        (Johnson-Cook 1983)''. The modules are filled in: isotropic elasticity, Ludwik hardening $A + B\varepsilon_p^n$,
+        Johnson-Cook rate and thermal softening, adiabatic heating. The boxed formula under the forms shows
+        $\sigma_y = (A + B\varepsilon_p^n)(1 + C\ln\dot\varepsilon^*)(1 - T^{*m})$ with the values.
+        \emph{Test on 1 element} checks it against the theory (Chapter~\ref{ch:mattest}). Back in the Parts tab,
+        give the material to the part (\emph{Edit\ldots} or \emph{Material of the selected parts\ldots}).
+  \item \textbf{Boundary conditions.} Three conditions, each \emph{Add\ldots} with a plane selection: \emph{X symmetry}
+        on the plane $x = 0$, \emph{Y symmetry} on $y = 0$, \emph{Z symmetry} on $z = 0$ (the smooth wall).
+  \item \textbf{Initial conditions.} \emph{Add\ldots} an initial velocity $(0, 0, -190)$~m/s on the whole part.
+  \item \textbf{Job.} End time $80~\mu$s, 40 outputs, time-step factor 0.9, threads 0 (all the cores). Choose the job
+        folder and click \emph{\textrm{\textbf{Run the simulation}}}. The log shows the blocks, the initial critical
+        step and the estimated number of steps, then a progress line every 10\,\% of the simulated time with the
+        energy balance.
+  \item \textbf{Results.} The results load at the end. Choose the field PEEQ, the last frame, \emph{Animate}; open
+        \emph{Energy balance\ldots}; use \emph{Probe} on the foot of the bar and \emph{Measure} between the top node and
+        the wall.
+\end{enumerate}
+
+\section{The same case in a script}
+
+The Python API builds the same model without the interface (\file{examples/taylor\_bar.py}):
+
+\begin{pycode}
+from cobra import Model, Control, JohnsonCook, meshgen
+
+nodes, conn = meshgen.quarter_cylinder_hex(R=3.81e-3, L=25.4e-3, n_core=4, n_ring=4, n_z=50)
+m = Model(nodes)
+m.add_material("copper", JohnsonCook(E=124e9, nu=0.34, rho=8960, A=90e6, B=292e6, n=0.31,
+                                     C=0.025, epsdot0=1.0, m=1.09, Tref=298, Tmelt=1356, Cp=383, chi=0.9))
+m.add_block("C3D8R", conn, "copper")      # orientation checked and corrected
+m.set_initial_velocity([0, 0, -190.0])
+m.fix_velocity(m.nodes_where(lambda x, y, z: x < 1e-9), "x")    # symmetry
+m.fix_velocity(m.nodes_where(lambda x, y, z: y < 1e-9), "y")    # symmetry
+m.fix_velocity(m.nodes_where(lambda x, y, z: z < 1e-9), "z")    # rigid wall
+res = m.run("runs/taylor", Control(t_end=80e-6, n_frames=40), threads=4)
+
+fr = res.frame(-1)            # u, v (nodes); stress, mises, pressure, peeq, temperature (elements)
+res.history["total"]          # energy balance
+res.to_vtk()                  # runs/taylor/vtk/cobra.pvd for ParaView
+\end{pycode}
+
+\begin{lstlisting}[language=bash]
+python examples/taylor_bar.py --elem C3D8R --refine 1 --threads 4
+python examples/plot_taylor.py          # profiles and energy balance of the runs found in runs/
+\end{lstlisting}
+
+\section{Expected results}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+Mesh & Elements & $L/L_0$ & $D_\text{foot}/D_0$ & PEEQ max & $E_\text{hg}/E_\text{int}$\\
+\midrule
+C3D8R, refinement 1 & 2\,400 & 0.679 & 1.87 & 1.99 & 0.7\,\%\\
+C3D8R, refinement 2 & 19\,200 & 0.679 & 1.90 & 2.03 & 0.2\,\%\\
+C3D4 (24 tets per hexahedron) & 57\,600 & 0.680 & 1.90 & 1.94 & ---\\
+\bottomrule
+\end{tabular}
+\caption{Taylor bar at 80~$\mu$s. Energy balance drift: $-0.10$\,\%; maximum temperature 518~K; residual kinetic
+energy 0.03\,\% (refinement 1, recomputed for this edition).}
+\label{tab:taylor}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{taylor_verification.png}
+\caption{Taylor bar, C3D8R refinement 1: outer profile at 80~$\mu$s and energy balance of the quarter model. The
+kinetic energy (46~J for the quarter) is converted into plastic work; the total stays constant.}
+\end{figure}
+
+The final length is converged with the mesh and identical for hexahedra and tetrahedra. With the stiffness hourglass
+control ($q_s = 0.05$) the length is 0.665 (hourglass energy 1.5\,\% of the internal energy) and with the combined
+control 0.666 (2.0\,\%): the stiffness, computed with the elastic modulus, slightly stiffens very large plastic
+strains, which is why the viscous control is recommended for fast impacts.
+
+\section{What to look at in every job}
+
+\begin{itemize}
+  \item \textbf{Energy balance} (\emph{Results $\blacktriangleright$ Energy balance\ldots}): the total (sum of the
+        energies minus the external work) must stay nearly constant; a drift of a few per cent reveals an instability,
+        a too large time-step factor or an excessive hourglass energy. The hourglass energy should stay below
+        5--10\,\% of the internal energy (Section~\ref{sec:energy}).
+  \item \textbf{Time step}: the log prints the initial critical step and the critical element; when it collapses,
+        the log describes the element (Chapter~\ref{ch:time}).
+  \item \textbf{Eroded elements, contact nodes, failed cohesive springs}: counts on every progress line.
+  \item \textbf{Warnings of the case check}: listed before the run (overlaps, unassigned materials, missing
+        conditions\ldots); read them.
+\end{itemize}

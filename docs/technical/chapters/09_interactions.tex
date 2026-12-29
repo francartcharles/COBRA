@@ -1,0 +1,228 @@
+\chapter{Contact, Tie and Cohesive Interfaces}
+\label{ch:contact}
+
+Interactions link the parts: \emph{tie} constraints (bonded, non-coincident meshes), \emph{volumetric contact} with
+a kinematic (``hard'') or penalty normal behaviour and Coulomb friction, contact between SPH particles of different
+bodies, and \emph{cohesive interfaces} (bonded until delamination). This chapter describes the detection, the
+correction laws and the energy accounting, from \filex{cobra_contact.f90}, \filex{cobra_interaction.f90},
+\filex{cobra_pcontact.f90} and \filex{cobra_cohesive.f90}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{contact_cohesive.png}
+\caption{Left: volumetric contact of a slave node with its normal and tangential forces. Right: bilinear
+traction-separation law of a cohesive interface, with unloading to the origin after damage.}
+\end{figure}
+
+\section{Tie constraint}
+\label{sec:tie}
+
+Each slave node is bound to a point of a master facet (triangle), with barycentric weights $w_k$ computed once in
+pre-processing (header of \filex{cobra_contact.f90}). The constraint is kinematic and exact, with no penalty and no
+effect on the time step:
+\begin{itemize}
+\item the mass of the slave node is carried by the master nodes, $m_k \mathrel{+}= w_k m_s$ (\srcx{tie_add_mass}, lines
+  151--162, applied to the augmented masses used for the accelerations);
+\item its forces are transferred to the master nodes, $\bm f_k \mathrel{+}= w_k\bm f_s$ (\srcx{tie_transfer_force});
+\item its motion is interpolated, $\bm u_s = \sum_k w_k\bm u_k$ (\srcx{tie_interpolate}), also after the kinematic
+  contact corrections.
+\end{itemize}
+
+\section{Volumetric contact: surfaces and detection}
+
+\srcx{cobra_interaction.f90} builds, for each pair, the faces of all the elements of each part with their (at most two)
+owning elements. The current outer surface is the set of faces with \emph{exactly one active owner}
+(\srcx{side_rebuild}, lines 45--160): when an element is eroded, its inner faces become outer faces and take part in the
+contact, and its nodes become slave nodes. The surfaces are rebuilt after each erosion (\srcx{contacts_rebuild}).
+
+\paragraph{Detection} (\srcx{contact_detect}, lines 606--867): a slave node is in contact as soon as it lies
+\emph{inside} an active element of the master part (hexahedron split into 6 tetrahedra, \srcx{point_in_element}),
+whatever the depth. The containment tests are tolerant: element box enlarged by $10^{-6}$ of its size and
+sub-tetrahedra with a relative volume tolerance of $3\cdot10^{-7}$, so that a node lying exactly on a side face of the
+master is detected even when the side faces of the two parts are coplanar to round-off only (typically nodes held on a
+symmetry plane at the corner of two parts, which cannot be moved back by the constraint and would otherwise penetrate
+locally). It is then associated with the nearest outer master face (search by grid rings), the restoring
+direction being from the node to the nearest point of that face (\srcx{closest_point_triangle}, lines 204--239), and
+the gap $g < 0$ is the signed distance along the face normal. Candidate pairs are searched with grids and refreshed
+when the surfaces have moved more than a margin (\srcx{contact_search_update}).
+
+\paragraph{Self-contact} (master = slave = one part, useful after failure): the elements around the node (sharing a node
+with an active element containing it) and the faces containing the node are ignored. The lips of a crack opened by
+erosion are no longer connected by an active element, so they can come into contact.
+
+\section{Hard (kinematic) normal contact}
+\label{sec:hardcontact}
+
+\srcx{contact_kinematic} (lines 293--397) corrects the \emph{predicted} configuration (after the displacement update,
+before the internal forces) by impulses, in a sequential Gauss-Seidel sweep (consistent corrections on a shared
+facet). For a slave node $s$ penetrating a master triangle of nodes $k$ with weights $w_k$, normal $\bm n$ and inverse
+masses per degree of freedom $\bm m^{-1}$ (zero on prescribed degrees of freedom):
+\begin{equation}
+a = \sum_i n_i^2 m^{-1}_{s,i} + \sum_k w_k^2\sum_i n_i^2 m^{-1}_{k,i}, \qquad
+p_n = \frac{d}{\Delta t\, a},
+\end{equation}
+\begin{equation}
+\Delta\bm v_s = p_n\,\bm m_s^{-1}\bm n, \qquad \Delta\bm v_k = -w_k\,p_n\,\bm m_k^{-1}\bm n, \qquad
+\Delta\bm u = \Delta t\,\Delta\bm v ,
+\end{equation}
+which removes the penetration $d$ while conserving momentum. The penetration to correct is given by
+\srcx{pen_correction} (lines 273--289):
+\begin{itemize}
+\item the penetration \emph{created during the step}, $\max(-v_n, 0)\Delta t$, is removed entirely (impulse:
+  corrected velocity);
+\item a \emph{pre-existing} excess (inherited penetration: cohesive interface failed in compression, surface
+  uncovered by erosion) is tolerated by default; with \varx{exc_kin} $> 0$ it is resorbed by displacement only, at most
+  \varx{exc_kin}$\,h$ per nominal step ($h$ the longest edge of the facet);
+\item a node buried deeper than \varx{pen_rel}$\,h$ (default $0.5$, \varx{COBRA_PENREL}) is ignored (the code reports
+  their number).
+\end{itemize}
+If the normal direction is almost entirely blocked by prescribed degrees of freedom ($a \le 10^{-3}a_0$, $a_0$
+without blocking) no correction is applied, otherwise the impulse would become huge on a free node of small weight.
+
+\paragraph{Friction.} A tangential penalty capped by Coulomb's law, applied as an impulse: with the relative
+tangential velocity $\bm v_t$ after the normal correction,
+\begin{equation}
+\bm f_t \leftarrow \bm f_t^\text{old} - k_t\Delta t\,\bm v_t,\quad k_t = \frac{k_{t,f}}{\Delta t^2 a}, \qquad
+|\bm f_t| \le \mu\,\frac{p_n}{\Delta t},
+\end{equation}
+the tangential impulse being further limited so that it cannot reverse the sliding velocity.
+
+\paragraph{Energy.} The work of the impulses over the step is $\sum m\,\Delta\bm v\cdot(\bm v + \Delta\bm v)$, i.e.\ the
+impulse times the corrected velocity (zero for a perfectly satisfied constraint without friction); the code comment
+explains that the change of kinetic energy $\tfrac12 m[(\bm v + \Delta\bm v)^2 - \bm v^2]$ would wrongly count
+$-\tfrac12 m\Delta v^2$ at each step.
+
+\section{Penalty normal contact}
+
+\srcx{contact_forces} (lines 400--472), evaluated with the accelerations at $t^{n+1}$:
+\begin{equation}
+m_\text{eff} = \frac{m_s m_p}{m_s + m_p}, \quad
+k = \kappa\,\frac{m_\text{eff}}{\max(\Delta t, \Delta t_n)^2}, \quad
+c = 2\xi\sqrt{k\,m_\text{eff}}, \quad
+f_n = \max\big(k\,d - c\min(v_n, 0),\ 0\big),
+\end{equation}
+with $m_p = \sum_k w_k m_k$, $\kappa \in\ ]0, 1]$ the stiffness factor (0.05--0.2 recommended, ``fraction of the stable
+penalty'') and $\xi$ the damping fraction. The stiffness is set by the \emph{nominal} time step, so that it does not
+jump when a step is shortened to land on an output. The tangential force is an elastic-incremental penalty
+$\bm f_t \leftarrow \bm f_t - k_{t,f}\,\frac{m_\text{eff}}{\Delta t}\bm v_t$ capped at $\mu f_n$. Forces are added to the
+slave node and distributed to the master nodes with the weights $w_k$ (OpenMP atomic updates).
+
+\section{Contact between SPH particles}
+
+Between two SPH bodies there is no master surface (\filex{cobra_pcontact.f90}): each particle is a sphere of radius
+$r = (V_0J)^{1/3}/2$. Two particles of different bodies at a distance $d < r_i + r_j$ repel each other:
+\begin{equation}
+f_n = k(d_c - d) - c\,v_n \ (\ge 0),\quad d_c = \max\big(r_i + r_j, 1.5\max(r_i, r_j)\big),\quad
+c = 2\xi\sqrt{k\,m_\text{eff}},
+\end{equation}
+with $k = \kappa\,M_\text{eff}\,d_\text{min}$ ($M$ the wave modulus of the materials, $d_\text{min}$ the smallest
+diameter), independent of the time step and bounded by $0.25\,m_\text{eff}/\Delta t^2$ (stability), and a regularised
+Coulomb friction $|f_t| = \min(\mu f_n, m_\text{eff}|v_t|/2\Delta t)$. The radius of a particle born in an overlap
+(initial state, particles created by erosion) is reduced so that it does not penetrate.
+
+\section{Cohesive interfaces}
+
+\filex{cobra_cohesive.f90} implements surface-based cohesive behaviour: each slave node is attached to a point of a
+master triangle (initial projection). The master triangles kept are those whose centre lies within the tolerance of
+the slave surface \emph{and} that have the master and slave materials on opposite sides of their plane: the side faces
+of thin master elements (plies thinner than the in-plane element size), coplanar with the side faces of the slave
+part, are excluded (otherwise the springs of the edge nodes would open along the plane of the plies). The separation $\bm\delta = (\bm x_s - \bm x_m) - \bm\delta_0$ is expressed in the
+local frame (normal of the master triangle, two tangents) and produces a traction
+\begin{equation}
+\bm t = (1 - D)\,\bm K\bm\delta, \qquad \bm K = \operatorname{diag}(K_{nn}, K_{ss}, K_{tt}),
+\end{equation}
+without damage in normal compression; the force is the traction times the tributary area of the slave node.
+\srcx{coh_forces} (lines 125--221):
+\begin{itemize}
+\item \textbf{initiation}, on the undamaged tractions $\bm t^0 = \bm K\bm\delta$:
+  MAXS $f = \max(\langle t_n\rangle/t_n^0, |t_s|/t_s^{0\prime}, |t_t|/t_t^{0\prime})$ or
+  QUADS $f = \sqrt{(\langle t_n\rangle/t_n^0)^2 + (t_s/t_s^{0\prime})^2 + (t_t/t_t^{0\prime})^2}$, damage when
+  $f \ge 1$, with shear strengths raised by the normal compression (internal friction, Mohr-Coulomb type)
+  \begin{equation}
+  t_s^{0\prime} = t_s^0 + \mu_p\,\langle -t_n\rangle, \qquad t_t^{0\prime} = t_t^0 + \mu_p\,\langle -t_n\rangle,
+  \end{equation}
+  $\mu_p$ = \code{mu\_p} ($0$ by default: usual criteria; typically $0.2$--$0.5$ for polymer-matrix laminates). Under
+  impact, the compressive wave through the thickness then no longer fails the interfaces in shear while they are
+  strongly compressed. Option \code{mu\_p\_energy} (off by default): the shear fracture energy is raised with the
+  strength, $G_s' = r^2 G_s$ with $r^2 = (K_s\delta_s^2 (t_s^{0\prime}/t_s^0)^2 + K_t\delta_t^2 (t_t^{0\prime}/t_t^0)^2)
+  / (K_s\delta_s^2 + K_t\delta_t^2)$, which keeps the ratio $\delta_f/\delta_0$ of the unconfined law; with the
+  single-energy evolution $G' = G\,(1 + (r^2 - 1)\,m)$ ($m$: shear fraction of the mode mix), with the failure
+  separation $\delta_f' = \delta_f \sqrt{1 + (r^2 - 1)\,m}$;
+\item \textbf{effective separation} $\delta_m = \sqrt{\langle\delta_n\rangle^2 + \delta_s^2 + \delta_t^2}$, at
+  initiation $\delta_0 = \delta_m/f$ (proportional loading), effective stiffness
+  $K_\text{eff} = (K_{nn}\langle\delta_n\rangle^2 + K_{ss}\delta_s^2 + K_{tt}\delta_t^2)/\delta_m^2$;
+\item \textbf{separation at failure} from the energy: Benzeggagh-Kenane
+  \begin{equation}
+  G_c = G_{Ic} + (G_{IIc} - G_{Ic})\left(\frac{G_\text{shear}}{G_T}\right)^\eta, \qquad
+  \delta_f = \frac{2G_c}{K_\text{eff}\,\delta_0},
+  \end{equation}
+  with the mode mix computed from the stiffness-weighted squares of the separations, or mode-independent
+  ($G_c = G_{Ic}$), or a prescribed $\delta_f$;
+\item \textbf{linear softening}, irreversible:
+  \begin{equation}
+  D = \frac{\delta_f(\delta_m - \delta_0)}{\delta_m(\delta_f - \delta_0)}, \qquad D \leftarrow \max(D^n, D),
+  \end{equation}
+  $D = 1$ releasing the node (contact possible afterwards with the ``hard contact after failure'' option);
+\item \textbf{hard compression} option: in normal compression the stiffness is raised to the stable penalty
+  $\tfrac12 m_\text{eff}/(\Delta t^2 A)$ (per unit area), like a hard contact.
+\end{itemize}
+The cohesive energy is accumulated with the trapezoidal rule,
+$\tfrac12 A\,(\bm t + \bm t^\text{old})\cdot(\bm\delta - \bm\delta^\text{old})$, and the springs bound the time step
+(\srcx{coh_dt}, \code{m\%dt\_coh}).
+
+\subsection{Advanced options: stiffness from the adjacent elements, rate-dependent law}
+
+\paragraph{Stiffness from the adjacent elements} (\code{k\_elements}, interface thickness $t_i$ =
+\code{k\_thickness}). For strain-rate sensitive plies a single stiffness cannot represent the interface. At every step
+(\srcx{coh_target}) the moduli of the slave and master elements attached to each spring are evaluated in the local frame
+$(\bm n, \bm t_1, \bm t_2)$ of the spring (\srcx{elem_moduli}): isotropic $E f(T)$, $G f(T)$ (Richeton modulus
+$E(T, \dot\varepsilon)$ from the stored equivalent strain rate); orthotropic directional moduli from the compliance
+$\bm S = \bm C^{-1}/f(T)$ expressed in the material axes $\bm Q$ of the element (\srcx{dir_moduli}),
+\begin{equation}
+  E_n = \frac{1}{(\bm n\otimes\bm n) : \bm S : (\bm n\otimes\bm n)}, \qquad
+  G_k = \frac{1}{\gamma_{n t_k}(\bm\tau_{n t_k} = 1)};
+\end{equation}
+initial small-strain moduli for the hyperelastic laws; for VUMAT materials the SDVs \code{k\_sdv} (average over the
+integration points of a fully integrated element, divided by the stress unit of the VUMAT; the reference stiffness of
+the material until they are written). The two sides are combined in series (harmonic mean) and divided by $t_i$, then
+filtered with the time constant $\tau$ if any:
+\begin{equation}
+  K^\text{target}_{nn} = \frac{2E_n^aE_n^b}{(E_n^a + E_n^b)\,t_i},\quad
+  K^\text{target}_{ss,tt} = \frac{2G_{s,t}^aG_{s,t}^b}{(G_{s,t}^a + G_{s,t}^b)\,t_i}.
+\end{equation}
+The stiffness only increases, by at most 5\,\% per step (a sudden jump of the stiffness under a finite separation
+injects elastic energy): $K^{n+1} = \max(K^n, \min(K^\text{target}, 1.05K^n))$. The traction is kept continuous with an
+offset $\bm s$ of the separation, $\bm t = (1 - D)\bm K(\bm\delta - \bm s)$ and
+$\bm s^{n+1} = \bm\delta - (K^n/K^{n+1})(\bm\delta - \bm s^n)$; the initiation and failure separations use the current
+stiffness and the fracture energies are unchanged. The time step of each spring follows its current stiffness.
+
+\paragraph{Rate-dependent strengths and energies} (\code{rate\_dep}). The rate of effective separation of each spring
+$r = |\dot\delta_m|$, filtered with $\tau$ (\code{rate\_tau}), scales the law:
+\begin{equation}
+  t^0 \leftarrow t^0\,[1 + C_t\ln(\max(r, r_0)/r_0)], \qquad G_c \leftarrow G_c\,[1 + C_G\ln(\max(r, r_0)/r_0)],
+\end{equation}
+both factors capped at \code{rate\_cap} when positive; with the displacement-driven evolution $\delta_f$ is scaled by
+the ratio of the two factors. The filtered rate and the variable stiffnesses and offsets are written to the restart
+files.
+
+\section{Limitations, assumptions and points to verify}
+
+\begin{itemize}
+\item Contact is node-to-surface with volumetric detection: an edge crossing an edge without a node inside an element
+  is not detected; the finer mesh should be the slave side.
+\item Hard contact removes only the penetration created during the step; pre-existing penetrations are tolerated by
+  default (they are neither corrected nor reported as an error).
+\item Very thin parts (one element through the thickness) may let fast nodes cross an element in one step; nodes deeper
+  than $0.5h$ are ignored.
+\item Penalty stiffnesses scale as $m_\text{eff}/\Delta t^2$: they depend on the mesh and on the time step; $\kappa$ must
+  stay below 1 for stability.
+\item Cohesive interfaces: the initiation separation $\delta_0$ is derived assuming proportional loading at the current
+  mode mix; non-proportional loading paths are approximated.
+\item Pressure sensitivity $\mu_p$: by default it raises the initiation strengths only; the fracture energies do
+  not depend on the pressure, so that under a strong compression $\delta_f$ can fall below $\delta_0$ (failure at
+  initiation, without softening) unless the option \code{mu\_p\_energy} is set. The compression is the undamaged
+  normal traction of the step.
+\item Stiffness from the adjacent elements: the stiffness never decreases (softening or damage of the plies does not
+  soften the interface) and follows a sudden stiffening of the elements with a lag of a few steps (5\,\% per step);
+  the orthotropic moduli use the material axes of the first integration point of the element.
+\end{itemize}

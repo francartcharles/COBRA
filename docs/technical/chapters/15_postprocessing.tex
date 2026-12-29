@@ -1,0 +1,89 @@
+\chapter{Post-processing}
+\label{ch:postprocessing}
+
+\textbf{Main source files:} \filex{results.py} (854 lines), \filex{fields.py} (510 lines), \filex{sets.py} (320 lines),
+\filex{xyplot.py}, \filex{crack.py} (252 lines).
+
+\section{Reading the results}
+
+\srcx{results.py::Results} reads the header of \filex{results.bin} (Chapter~\ref{ch:io}), indexes the frames (a frame
+has a fixed size for a given output mask) and reads any frame on demand by offset (\code{numpy.memmap}). The mesh comes
+from \filex{mesh.npz}, the set definitions from \filex{sets.npz}, the histories from \filex{history.csv} and
+\filex{sethist.bin} (\srcx{load_set_histories}), the remeshing events from \filex{remesh.bin}. \srcx{Results.subset}
+returns a reader restricted to given nodes and elements (indexed reading, sub-mesh) used by the histories of large
+sets. The ParaView export writes one \filex{.vtu} per frame and a \filex{.pvd} collection, in pure numpy.
+
+\section{Result fields}
+
+\filex{fields.py} evaluates the displayable fields of a frame:
+\begin{itemize}
+\item nodal fields (U, V, A, CF) and element fields written by the solver (chapter~\ref{ch:io}), with optional averaging
+  of element fields at the nodes;
+\item invariants recomputed from the components when all six are written:
+  $q = \sqrt{3J_2}$, $p = -\sigma_m$, triaxiality $\eta = \sigma_m/q$, Lode angle from
+  $\cos3\theta = \tfrac{27}{2}J_3/q^3$, normalised Lode angle $\bar\theta = 1 - 6\theta/\pi$ and Lode parameter
+  $\mu = (2\sigma_2 - \sigma_1 - \sigma_3)/(\sigma_1 - \sigma_3)$ (same formulas as \srcx{cobra_io.f90::stress_invariants},
+  undefined when $q \approx 0$);
+\item logarithmic strains (\srcx{log_strains}, lines 39--62): $\bm F = \partial\bm x/\partial\bm X$ at the element centre,
+  $\bm C = \bm F^T\bm F$, $\bm E = \tfrac12\ln\bm C$ by eigen-decomposition; LE\_EQ $= \sqrt{\tfrac23\operatorname{dev}\bm E:
+  \operatorname{dev}\bm E}$, LE\_MAX the largest principal value, LE\_VOL $= \ln J$, and the components of $\bm E$;
+\item contact quantities in post-processing (contact pressure, opening, slip) and the volumetric strain rate.
+\end{itemize}
+
+\begin{caution}[Point to check --- frame of the logarithmic strain components]
+$\tfrac12\ln\bm C = \ln\bm U$ is the Lagrangian Hencky strain: its components are expressed in the \emph{reference}
+configuration. Its invariants (LE\_EQ, LE\_MAX, LE\_VOL) are those of the spatial strain $\ln\bm V$, but its
+components differ from those of $\ln\bm V$ by the rotation $\bm R$ when the element has rotated.
+\end{caution}
+
+\section{Set histories}
+
+\filex{sets.py}: a set is frozen at launch (\filex{sets.npz}). Its time history is computed either on the field frames or
+on its own output (\filex{sethist.bin}), for all its entities or reduced by mean, min, max or sum (NaN of eroded elements
+ignored). For large sets (\srcx{set_history}):
+\begin{itemize}
+\item only the needed part of \filex{results.bin} is read (\srcx{Results.subset}: indexed reading of the nodes of the set
+  and of the elements around them, sub-mesh for the evaluation of the fields);
+\item element fields on a node set and nodal fields on an element set use a sparse averaging operator built once
+  (\srcx{_incidence}, line 140, \varx{scipy.sparse}): node set $\to$ incidence of the elements around each node
+  (masked by the element status), element set $\to$ average of the element nodes;
+\item reductions are applied frame by frame.
+\end{itemize}
+
+\section{X/Y curves}
+
+\filex{xyplot.py}: a curve is an X source and a Y source, each one the time, a field on a set (reduced), a field on one
+node or element, or an energy of \filex{history.csv}, with a scale factor. The curve uses the time points of Y; when X has
+other time points (set output vs.\ field frames, energy history), X is interpolated linearly at the times of Y and the
+points outside the time range of X are dropped (\srcx{XYSources.curve}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{xy_interp.png}
+\caption{X/Y curve with different time samplings: X interpolated at the times of Y.}
+\end{figure}
+
+\section{Crack speed}
+
+\filex{crack.py}: the crack length $L(t)$ is the curvilinear length, in the initial configuration and along the cracked
+material, between the origin (given or automatic) and the farthest cracked point connected to it --- measured on the
+elements whose damage reaches a threshold at each frame, or on the nodes split by the local remeshing at each event. The
+speed is the slope of a linear least-squares fit of $L(t)$ (made non-decreasing) over a sliding window centred on each
+time (\srcx{_speed}, line 35; default width 3 median output intervals); the Rayleigh speed
+$c_R \approx c_s(0.862 + 1.14\nu)/(1+\nu)$ is drawn as a reference.
+
+\begin{caution}[Point to check --- header and implementation]
+The module docstring of \filex{crack.py} mentions ``centred differences over a sliding window''; the implementation
+(\srcx{_speed}) is a least-squares slope over a centred window, which is what is described here.
+\end{caution}
+
+\section{Limitations, assumptions and points to check}
+
+\begin{itemize}
+\item Set histories of element fields on node sets are averages of the surrounding elements, not nodal values of the
+  solver.
+\item X/Y curves interpolate X linearly in time: fast events between two samples of X are smoothed.
+\item The logarithmic strain components are those of the Lagrangian Hencky strain (reference configuration).
+\item Results are stored in single precision: small differences of large values (e.g.\ displacements of a far part)
+  lose relative accuracy.
+\end{itemize}

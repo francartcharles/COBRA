@@ -1,0 +1,195 @@
+\chapter{Console mode, journal and scripting}
+\label{ch:scripting}
+
+Cobra can be driven without the interface at three levels: the \textbf{console mode} runs a saved case exactly like
+the Run button; the \textbf{journal} replays the operations of an interface session; the \textbf{Python API} builds
+cases or solver models in scripts.
+
+\section{Console mode}
+
+\file{cobra\_job.py} (root of the repository; \file{cobra\_job.bat} under Windows; or \code{python -m
+cobra.console}) runs a job from a case file: meshing, case check, model and input files exactly as with the Run
+button of the Job tab (user materials compiled if needed), then the solver in the console (its output is shown and
+written to \file{solver.log}). The settings of the job are those of the case, overridden by the options. Dependencies:
+numpy, scipy (gmsh for CAD parts); neither PySide6 nor PyVista.
+
+\begin{lstlisting}[language=bash]
+python cobra_job.py impact.cobra.json -t 16                     # 16 OpenMP threads (0: all the cores)
+python cobra_job.py impact.cobra.json -t 16 --t-end 2e-4 --output-dt 2e-6 --restart-dt 5e-5 -o runs/long
+python cobra_job.py impact.cobra.json --continue --t-end 4e-4 -o runs/long     # continue from the restart file
+python cobra_job.py impact.cobra.json --set hourglass_type=enhanced --set bv1=0.1 --disable Target
+python cobra_job.py impact.cobra.json --check                 # mesh, check and input files only
+python cobra_job.py impact.cobra.json --save-case portable.cobra.json --embed   # self-contained copy
+python cobra_job.py -h                                         # all the options
+\end{lstlisting}
+
+\input{chapters/_ref_console}
+
+\textbf{Ctrl+C}: the first time a clean stop (a \file{STOP} file is written: last frame and restart file, as with the
+Stop button), the second time the solver is killed. The exit code is 0 when the job ended normally. \code{-{}-set}
+values are read as JSON (\code{outputs=[MISES,PEEQ]} is accepted). Missing files (meshes, CAD, VUMAT sources moved
+since the case was saved) are searched in the folders given by \code{-{}-search}; otherwise the console asks for their
+new location (file or folder), unless \code{-{}-no-prompt}. The job folder can then be opened in the interface
+(\emph{File $\blacktriangleright$ Load results\ldots}).
+
+\section{Journal of the operations (.rpy)}
+
+Every operation of the session is written, as it happens, as Python in \file{cobra.rpy} (current folder; the previous
+session is kept in \file{cobra\_previous.rpy}; \code{COBRA\_JOURNAL}: another file, or \code{0} to disable). Each
+change of the case made in the interface --- parts, mesh, materials, interactions, conditions, loads, sets, job
+settings --- is recorded as a \textbf{difference} between two successive states of the case (\code{session.set},
+\code{delete}, \code{append}, \code{insert}, \code{pop} on a path of keys and indices, commented with the time and the
+tab or dialog of origin), which captures every action whatever the dialog. The operations of the File menu and of the
+Job tab are explicit commands:
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Journal commands.}\\
+\toprule
+Command & Effect\\
+\midrule\endfirsthead
+\toprule
+Command & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+\code{session.new\_case(model\_type="3D")} & new empty case\\
+\code{session.open\_case(path)}, \code{session.save\_case(path)} & open / save a case\\
+\code{session.set\_model\_type(t)} & change the model type\\
+\code{session.set(path, value)}, \code{delete(path)}, \code{append(path, value)}, \code{insert(path, i, value)},
+\code{pop(path, i)} & edit the case dictionary (path: list of keys and indices)\\
+\code{session.run\_job()} & run the job of the case (waits for its end during a replay)\\
+\code{session.continue\_job(workdir, t\_end, restart\_dt)} & continue a job\\
+\code{session.load\_results(workdir)}, \code{export\_vtk()}, \code{screenshot(file)} & results\\
+\code{session.replay(path)} & replay another journal\\
+\end{longtable}
+}
+
+What is not part of the case is not recorded (view, camera, display of the results); heavy operations whose result is
+a file (batch meshing, remeshing, import) are not redone: the replay reuses the files produced. \textbf{Replay}:
+\emph{File $\blacktriangleright$ Replay journal (.rpy)\ldots} (case displayed and meshed, jobs run and waited for,
+check confirmations accepted), \code{python lancer\_interface.py -{}-replay file.rpy}, or without the interface
+\code{python -m cobra.journal file.rpy} (or \code{python file.rpy}, or \code{cobra.journal.replay(path)}): the case is
+rebuilt, saved, and the jobs are run. A journal is an ordinary Python script that can be edited (values changed,
+commands removed) before being replayed --- the way to run a parametric study from an interface session. \emph{File
+$\blacktriangleright$ Show journal file} gives its location (copy it before replaying: it is rewritten at each
+session).
+
+\section{Python API}
+
+\subsection{Cases}
+
+A case is a JSON-serialisable dictionary (format in Chapter~\ref{ch:ref:case}); the functions of \file{case.py} turn
+it into meshes and solver models:
+
+\begin{pycode}
+from cobra import case as C
+cs = C.load_case("impact.cobra.json")            # embedded files extracted, old formats migrated
+mesh = C.build_mesh(cs, base_dir="studies")      # meshes of all the parts (MeshData)
+for w in C.check_case(cs, mesh):                  # warnings of the case check
+    print(w)
+model = C.build_model(cs, mesh, base_dir="studies")
+res = model.run("runs/impact", C.make_control(cs["control"]), threads=8)
+cs["control"]["t_end"] = 2e-4                     # parametric change
+C.save_case(cs, "impact_long.cobra.json", embed=True)
+\end{pycode}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Main functions of \file{case.py}.}\\
+\toprule
+Function & Role\\
+\midrule\endfirsthead
+\toprule
+Function & Role\\
+\midrule\endhead
+\bottomrule\endfoot
+\code{load\_case}, \code{save\_case(case, path, embed, user\_code)} & read / write \file{.cobra.json}\\
+\code{default\_case()}, \code{empty\_case()}, \code{migrate(case)} & default Taylor case, empty case, update of old
+                                                                     cases\\
+\code{build\_mesh(case, base\_dir)} & meshes of all the active parts\\
+\code{build\_model(case, mesh, base\_dir)} & solver model (\code{Model})\\
+\code{check\_case(case, mesh, overlaps=True)} & list of warnings\\
+\code{active\_case(case, mesh)} & case without the disabled items (and notes)\\
+\code{select\_nodes(mesh, sel)}, \code{selected\_elements(mesh, sel)} & evaluation of a selection\\
+\code{make\_control(ctrl)} & \code{Control} from the \code{control} section\\
+\code{assign\_material(case, parts, name)}, \code{copy\_interaction\_params(case, rows, src)} & group edits\\
+\code{missing\_files}, \code{search\_missing}, \code{relocate\_file}, \code{embed\_files}, \code{extract\_embedded} &
+                                                                     external files\\
+\code{parts\_from\_files}, \code{interactions\_from\_inp}, \code{conditions\_from\_inp}, \code{materials\_from\_inp} &
+                                                                     import of meshes and \file{.inp} data\\
+\end{longtable}
+}
+
+\subsection{Solver models}
+
+\code{cobra.Model} builds a solver model directly from arrays (nodes $(N, 3)$, connectivities $(E, 8)$ or $(E, 4)$,
+0-based, standard local numbering):
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Methods of \code{cobra.Model}.}\\
+\toprule
+Method & Role\\
+\midrule\endfirsthead
+\toprule
+Method & Role\\
+\midrule\endhead
+\bottomrule\endfoot
+\code{Model(nodes, dim="3D")} & model with its nodes\\
+\code{add\_material(name, spec)} & modular law (\code{materials.JohnsonCook(...)}, \code{materials.Elastic(...)} or any
+                                    dictionary of Chapter~\ref{ch:ref:materials})\\
+\code{add\_block(etype, conn, material, part=, hourglass=, distortion=, integration=, \ldots)} & element block
+                                    (orientation checked and corrected)\\
+\code{set\_initial\_velocity(v, nodes=None)}, \code{set\_initial\_temperature(T, nodes=None)} & initial conditions\\
+\code{fix\_velocity(nodes, dofs="xyz", value=0, amplitude="")} & prescribed velocity / symmetry / wall\\
+\code{add\_coupling(nodes, trans, rot)} & rigid coupling (displacement / rotation condition)\\
+\code{add\_amplitude(name, t, a)} & tabulated amplitude\\
+\code{add\_force}, \code{add\_nodal\_vectors}, \code{add\_pressure}, \code{add\_gravity} & loads\\
+\code{add\_tie}, \code{add\_contact}, \code{add\_cohesive} & interactions\\
+\code{add\_set\_history(name, kind, ids, dt, outputs)} & set with its own output\\
+\code{nodes\_where(predicate)} & nodes satisfying \code{predicate(x, y, z)} (vectorised)\\
+\code{write(path, control)}, \code{run(workdir, control, threads=, restart=, restart\_dt=)} & input file; run and
+                                    return \code{Results}\\
+\code{save\_mesh(path)}, \code{block\_table()} & mesh file, block numbering\\
+\end{longtable}
+}
+
+\code{Control(t\_end, n\_frames=20, dt\_scale=0.9, hourglass=0.1, bulk\_viscosity=(0.06, 1.2), hourglass\_type=
+"viscous", hourglass\_stiffness=0.05, hourglass\_tangent=False, cohesive\_dt\_combined=False, output\_interval=0,
+outputs=None)} carries the job settings (Section~\ref{ref:control}).
+
+\subsection{Results}
+
+\begin{pycode}
+from cobra import Results
+res = Results("runs/impact")
+res.times, res.nframes, res.history["total"]      # frame times, energy balance (structured array)
+fr = res.frame(-1)                                 # last frame
+fr.u, fr.v, fr.a, fr.fcon                          # nodal fields (N, 3)
+fr.stress, fr.peeq, fr.temperature, fr.status      # element fields
+fr.mises(), fr.pressure(), fr.triaxiality()        # invariants
+sub = res.subset(nodes_g, elems_g)                 # indexed reading of a large set
+res.cohesive_damage(i)                             # CSDMG at the nodes
+res.to_vtk()                                       # ParaView series
+\end{pycode}
+
+The columns of the energy history are \code{step}, \code{time}, \code{dt}, \code{kinetic}, \code{internal},
+\code{hourglass}, \code{bulk\_viscosity}, \code{contact}, \code{total}, \code{contact\_nodes}, \code{eroded},
+\code{external\_work}, \code{cohesive}, \code{cohesive\_failed}. The modules \file{sets.py} (set histories, sets from
+criteria), \file{xyplot.py} (X/Y curves), \file{crack.py} (crack speed) and \file{fields.py} (derived fields) give the
+post-processing of the interface without Qt (Chapter~\ref{ch:postprocessing}).
+
+\section{Adding a material model}
+
+Example: a new hardening ``Swift'' $\sigma_y = K(\varepsilon_0 + \varepsilon_p)^n$.
+\begin{enumerate}
+  \item \file{src/cobra\_mat\_plastic.f90}: a new code \code{HARD\_SWIFT}, its number of parameters in
+        \code{hardening\_init} and a \code{case (HARD\_SWIFT)} in \code{hardening\_eval} returning $H$ and
+        $\mathrm dH/\mathrm d\varepsilon_p$.
+  \item \file{python/cobra/materials.py}: \code{"swift": (code, "Swift  K (eps0 + epsp)\textasciicircum n", [("K", ...), ("eps0", ...),
+        ("n", ...)])} in the category \code{hardening}, and the key in the lists of the families concerned
+        (\code{FAMILIES}).
+\end{enumerate}
+The radial return, the heating, the input/output and the interface (generated form) need no change; the same holds
+for the rate, softening, heating, EOS and failure modules (Chapter~\ref{ch:material}). Rebuild the solver, then add a
+single-element test (\file{eltest.py}) and run the test suite.

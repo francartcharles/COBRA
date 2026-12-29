@@ -1,0 +1,18 @@
+Complete run of the suite for this edition (Linux, gfortran 13.3 \code{-O3 -march=native}, 2 OpenMP threads,
+Python 3.12 with numpy, SciPy and Gmsh, without PySide6): \textbf{329 tests passed, 2 failed}, in 22 minutes; the
+Fortran unit tests (\code{ctest}) pass. The two failures are:
+\begin{itemize}
+  \item \file{test\_remesh.py::test\_remesh}: environment of the test machine --- the Gmsh module could not load
+        its graphics library (\code{libGLU.so.1}); the voxel and Delaunay remeshing variants of the same test do not
+        need Gmsh.
+  \item \file{test\_pf\_remesh.py::test\_restart}: phase-field local remeshing, run stopped at 12~$\mu$s and
+        continued to 14~$\mu$s against the direct run. With one thread the continued run matches the direct run
+        (test passed); with two threads the final displacements differ by $3.6\times10^{-5}$ in relative value
+        (tolerance $10^{-5}$), reproducibly, with the same remeshing events. The restart of remeshed models is
+        therefore exact in sequential runs and accurate to a few $10^{-5}$ in parallel runs.
+\end{itemize}
+
+\begin{caution}[Compiler line length]
+gfortran limits free-form lines to 132 characters by default; four source lines longer than that were split for this
+edition, so that the solver builds with gfortran 13 as well as with gfortran 14 and ifx.
+\end{caution}

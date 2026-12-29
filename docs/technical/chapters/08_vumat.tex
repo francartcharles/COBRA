@@ -1,0 +1,87 @@
+\chapter{User Materials: the VUMAT Bridge}
+\label{ch:vumat}
+
+A user material is a Fortran subroutine with the VUMAT interface, compiled with the solver in a separate build
+(\filex{build_vumat}). \filex{cobra_vumat.f90} prepares its arguments, calls it on packets of points and converts its
+results back; \filex{cobra_material.f90} holds its settings (\varx{user_t}). This chapter describes the conventions of
+the bridge as implemented.
+
+\section{Conventions}
+
+From the header of \filex{cobra_vumat.f90}:
+\begin{itemize}
+\item \varx{nblock} points per call (a packet of at most \varx{NBLK}), arrays dimensioned \varx{(nblock, components)};
+\item component order $11, 22, 33, 12, 23, 31$, \emph{tensorial} strain increments;
+\item stresses in the rotating frame (here: the Hughes-Winget objective rotation of chapter~\ref{ch:elements});
+\item deformation gradient in the order $F_{11}, F_{22}, F_{33}, F_{12}, F_{23}, F_{31}, F_{21}, F_{32}, F_{13}$ and stretch
+  tensor $\bm U$ ($\bm F = \bm R\bm U$, \srcx{stretch_tensor}, lines 80--117), the $\bm U$ of the previous step being kept;
+\item \varx{stepTime} $=$ \varx{totalTime} $=$ time at the end of the increment; \varx{stateNew} initialised with
+  \varx{stateOld};
+\item erosion: the element is deleted when the designated state variable equals 0 (deletion SDV); non-finite stresses
+  also delete the element, with a message.
+\end{itemize}
+
+\paragraph{Units.} The arguments can be converted to another unit system (lengths $\times$ \varx{ul}, stresses $\times$
+\varx{us}, densities $\times$ \varx{ur}, specific energies $\times$ \varx{ue}; e.g.\ mm, MPa, t/mm$^3$: $10^3$, $10^{-6}$,
+$10^{-12}$, $10^6$, line 187 of \filex{cobra_material.f90}); the stresses are converted back to SI after the call.
+
+\paragraph{Material orientation.} With local material axes, the strain increments and the stresses are passed in the
+current material axes $\bm Q$, which rotate with the material (conjugate quantities for a non-orthonormal frame), and the
+stresses are rotated back to the global frame. $\bm F$ and $\bm U$, tensors of the reference configuration, are passed
+in the initial material axes $\bm Q_0 = \bm R^T\bm Q$ ($\bm R = \bm F\bm U^{-1}$): a stretch along the material
+axis~1 stays on the component 11 whatever the rigid rotation.
+
+\paragraph{Initialisation call.} A first call at $t = 0$ with small fictitious strains ($\bm F = \bm U = \bm I +
+\Delta\bm\varepsilon$) and a non-zero time step (the estimated stable step), so that the strain rates computed by the
+VUMAT stay finite; its stresses and energies are ignored. Modes: SDVs of this call kept (0), ignored (1), or no
+initialisation call (2).
+
+\paragraph{Thread safety.} The arrays passed to the VUMAT are slices of a buffer specific to each thread, allocated
+once (explicit-shape arrays, no copy per packet). A VUMAT with persistent local (\varx{SAVE}) variables can be called one
+packet at a time (OpenMP critical section).
+
+\section{Effective wave modulus}
+\label{sec:effwave}
+
+The critical time step of a user material cannot be taken from its parameters: a law that stiffens (polynomial EOS in
+compression, Mie-Gr\"uneisen, crushing) has a wave speed much higher than its initial elastic one.
+\srcx{cobra_kinematics.f90::eff_wave_modulus} (lines 16--38) estimates it from the response over the step:
+\begin{gather}
+K = \max\!\Big(\frac{\Delta\sigma_m}{\Delta\varepsilon_v}, 0\Big)\ \ (|\Delta\varepsilon_v| > 10^{-6}), \qquad
+2G = \max\!\Big(\frac{\operatorname{dev}\Delta\bm\sigma : \operatorname{dev}\Delta\bm\varepsilon}
+                 {\operatorname{dev}\Delta\bm\varepsilon:\operatorname{dev}\Delta\bm\varepsilon}, 0\Big), \\
+M = \min\big(K + \tfrac43G,\ 1000\,M_\text{el}\big),
+\end{gather}
+smoothed as a decreasing maximum (5\,\% per step) towards the elastic modulus $M_\text{el}$, never below it:
+$M^{n+1} = \max\big(M,\ M_\text{el} + 0.95(\max(M^n, M_\text{el}) - M_\text{el})\big)$. \varx{COBRA_EFFWAVE=0} keeps the
+elastic modulus only.
+
+\section{Orthotropic reference stiffness}
+
+Optionally a reference stiffness $E_1\dots G_{23}$ is given for the VUMAT (\srcx{user_ortho_ref}, lines 282--322):
+$\bm C$, $\bm S = \bm C^{-1}$, the maximum wave modulus over all propagation directions (largest eigenvalue of the
+Christoffel tensor $C_{ijkl}n_jn_l$) for the critical step, and an equivalent isotropic Voigt modulus for the scalar
+uses (penalties, phase-field). It also enables the enhanced hourglass control in the material axes and the
+directional bulk viscosity (chapters~\ref{ch:time} and~\ref{ch:elements}).
+
+\section{Debugging}
+
+The ``debug build'' compiles the VUMAT without optimisation, with bounds checks and floating-point traps
+(\varx{COBRA_VUMAT_FPE}); the job stops on the faulty line of the source file. Tracing (\varx{COBRA_VUMAT_TRACE},
+\varx{COBRA_VUMAT_MARK}) records the calls. When the time step collapses, \srcx{report_critical} prints the SDVs of the
+critical element and flags the non-finite ones (chapter~\ref{ch:time}).
+
+\section{Limitations, assumptions and points to verify}
+
+\begin{itemize}
+\item The effective wave modulus is estimated a posteriori, from the step just computed: a sudden stiffening can make
+  one step unstable before the modulus catches up (the safety factor of the time step must cover it).
+\item Deletion uses the VUMAT convention (SDV $= 0$ means failed) and is driven by the user material only: no
+  effective-strain limit $\varepsilon_\text{max}$ is added (\code{eps\_max} = 0); geometric erosion of the part still
+  applies.
+\item With persistent \varx{SAVE} variables, the critical section serialises the VUMAT calls.
+\item Without material orientation, the stresses and strain increments are passed in the global frame (objective
+  Hughes-Winget rotation applied by the element), not in a corotational frame: this is equivalent for an isotropic
+  incremental law; an anisotropic law, or a law computing the stress from $\bm U$ or $\bm F$, must be given a material
+  orientation.
+\end{itemize}

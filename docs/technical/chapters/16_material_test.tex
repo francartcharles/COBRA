@@ -1,0 +1,77 @@
+\chapter{Single-element material test}
+\label{ch:mattest}
+
+\textbf{Main source file:} \filex{eltest.py} (1794 lines). \textbf{Tests:} \filex{tests/test_eltest.py}.
+
+The single-element test is the verification tool of the constitutive models: the \emph{same} material is integrated
+by the solver on one element and by an independent Python implementation of the model equations along the same
+homogeneous loading path, and both responses are compared.
+
+\section{Principle}
+
+
+\filex{eltest.py} runs the solver on one C3D8R cube (1\,mm) loaded by nodal velocities at a prescribed strain rate ---
+uniaxial tension or compression (along a material axis for composites), simple shear, confined compression (uniaxial
+strain) and hydrostatic compression --- with the inertia adjusted (density $\times f$, specific heat $/f$, $C_0/\sqrt f$,
+so that $\rho C_p$ and $\rho C_0^2$ are unchanged) for a quasi-static test even at $10^{-3}$\,s$^{-1}$, and compares the result with a \emph{reference response computed independently of the solver}
+(\srcx{reference}, line 699), by closed forms or by a fine integration (4000 steps by default) of the model equations along
+the same loading path:
+\begin{itemize}
+\item \textbf{uniaxial stress} (\srcx{_ref_uniaxial_stress}, line 756): $\sigma = E f_E(T)(\varepsilon - \varepsilon_p)$ with
+  the 1D return $|\sigma^\text{tr}| - E f_E\,\Delta\gamma = \sigma_y(\varepsilon_p + \Delta\gamma, \Delta\gamma/\Delta t, T,
+  p = -\sigma/3, D)$ solved by bisection (\srcx{_return_1d}, line 737), adiabatic heating and damage evolution;
+  with an equation of state, a dedicated integrator (\srcx{_ref_uniaxial_stress_eos}) solves for the lateral strain;
+\item \textbf{simple shear} (\srcx{_ref_shear}): full 3D hypoelastic integration with the Jaumann rotation of the
+  homogeneous simple-shear field and the radial return of chapter~\ref{ch:plasticity};
+\item \textbf{uniaxial strain} (\srcx{_ref_uniaxial_strain}): pressure from the EOS (or $-K f_E$ incremental with $E(T)$,
+  $-K\ln J$ otherwise), deviatoric return, Drucker-Prager dilatancy;
+\item \textbf{hydrostatic} (\srcx{_ref_hydrostatic}): pressure only;
+\item \textbf{orthotropic} (\srcx{_ref_ortho_uniaxial}, \srcx{_ortho_return}): uniaxial stress along a material axis,
+  $E_k = f_E/S_{kk}$, and the closest-point return in the material axes;
+\item \textbf{hyperelasticity} (\srcx{_ref_hyper}, line 1323): uniaxial stress by solving the lateral stretch such that
+  $\sigma_{22} = 0$ (bracket widened step by step), simple shear and hydrostatic compression with the total-stress laws.
+\end{itemize}
+The rms and maximum deviations between solver and reference, the failure strain and the formulas of the test are
+shown and exported. The tests of \filex{tests/test_eltest.py} assert these deviations below a few per mille for every
+model, which validates the implementation of chapters~\ref{ch:material} to~\ref{ch:failure} against independent
+code.
+
+\begin{note}[Independence of the references]
+The reference integrators are written in Python from the equations of the models; they share the registry of
+parameters with the solver but no computation. Two exceptions are deliberate mirrors of solver functions used to
+interpret parameters: the trend exponent of the tables and the master curve of the tabulated hyperelasticity
+(\srcx{table_flow}, \srcx{hyper_master}, \srcx{hyper_w1} in \filex{materials.py}).
+\end{note}
+
+
+\section{Quasi-static tests at any strain rate}
+
+A real one-element test at $10^{-3}$\,s$^{-1}$ would need billions of explicit steps. \srcx{eltest.py::fe_spec} adjusts
+the inertia so that the test takes about \code{N\_STEPS = 3000} steps whatever its duration: with the estimated critical
+step $\Delta t \approx 0.9\times0.6\,a/c$ of the cube of side $a$,
+\begin{equation}
+f = \left(\frac{t_{\mathrm{end}}}{N\,\Delta t}\right)^2, \qquad \rho \leftarrow f\rho, \qquad C_p \leftarrow C_p/f, \qquad
+C_0 \leftarrow C_0/\sqrt f
+\end{equation}
+so that $\rho C_p$ (heating) and $\rho C_0^2$ (Mie-Grüneisen) are unchanged; the elastic wave then crosses the element
+many times during the test and the response is quasi-static. The initial velocity field is the homogeneous elastic field
+of the loading (\srcx{_initial_velocity}: lateral contraction $-\nu_{\mathrm{eff}}$ for uniaxial stress, or the
+compliance ratios $S_{jk}/S_{kk}$ for orthotropic materials), so that no wave is launched at $t = 0$. The density
+written in the results is divided by $f$ again.
+
+\section{Default test plan}
+
+\srcx{eltest.py::default_plan} chooses the tests, strain rates, temperatures and strain ranges from the family and the
+models: e.g.\ the temperatures cover $T_0$, and fractions of $T_m$ or of $T_{\mathrm{melt}}$ when the material depends
+on the temperature; the tension range of a tabulated hyperelastic material covers its table and part of the
+extrapolated trend; for a piecewise-linear hardening the range covers 1.3 times the last tabulated strain.
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+\item The reference solutions are homogeneous: they verify the constitutive integration, not the element formulation
+  (hourglass, distortion) under heterogeneous fields.
+\item The inertia scaling changes the density seen by the element: rate effects are those of the strain rate imposed by
+  the velocities, but wave-propagation effects are deliberately removed.
+\item The deviation tolerances of the automated tests are a few per mille; a larger deviation indicates either a model
+  error or a solver older than the Python package (rebuild).
+\end{itemize}

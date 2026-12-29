@@ -1,0 +1,245 @@
+\chapter{Pre-processing in Python}
+\label{ch:preprocessing}
+
+\textbf{Main source files:} \file{case.py} (2379 lines), \file{model.py} (1243 lines), \file{sketch.py},
+\file{partition.py}, \file{sweep.py}, \file{randmesh.py}, \file{voxel.py}, \file{meshgen.py}, \file{inp\_reader.py},
+\file{composite.py}, \file{orient.py}, \file{interactions.py}, \file{loads.py}, \file{sph.py}, \file{meshcheck.py}.
+
+\section{The case: a JSON description}
+
+A computation is described by a \textbf{case}, a JSON-serialisable dictionary saved as a \file{.cobra.json} file
+(\src{case.py}{save\_case}, \code{load\_case}). The module header gives its structure:
+\begin{pycode}
+    {
+      "parts": [
+        {"name": "Projectile", "material": "Copper",
+         "sources": [ {"source": "generator", "generator": "quarter_cylinder", "params": {...}, "element": "C3D8R"}
+                    | {"source": "inp", "path": "a.inp", "instance": "Part-1-1" | null, "scale": 0.001}
+                    | {"source": "npz", "path": "m.npz", "scale": 1.0} ],
+         "translate": [0, 0, 0], "merge_tol": 1e-9,
+         "hourglass": {"type": "stiffness", "qv": 0.1, "qs": 0.05, ...},
+         "integration": "reduced" | "full"}
+      ],
+      "materials": {"Copper": {...modular law, see materials.py...}},
+      "bcs": [...], "initial_velocities": [...], "loads": [...], ...
+\end{pycode}
+The case is independent of the interface: the interface edits it, the journal records its modifications, the console
+mode runs it. \src{case.py}{migrate} upgrades older cases, \code{normalize} of the material registry completes the
+parameters added since, and missing referenced files (meshes, CAD, user subroutines) can be relocated
+(\code{missing\_files}, \code{relocate\_file}, \code{search\_missing}) or embedded in the case
+(\code{embed\_files}: content stored as \code{embedded:<sha>/<name>}, extracted to a cache folder at loading).
+
+\section{From the case to the solver model}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small, node distance=5mm and 8mm,
+  b/.style={draw, rounded corners=2pt, fill=blue!4, align=center, text width=33mm, minimum height=9mm},
+  ar/.style={-{Latex[length=2mm]}, thick}]
+\node[b] (c) {case (JSON)};
+\node[b, right=of c] (bm) {\code{build\_mesh}\\ parts $\to$ nodes, blocks};
+\node[b, right=of bm] (mo) {\code{build\_model}\\ materials, options, BCs, loads, interactions, sets};
+\node[b, below=of mo] (w) {\code{Model.write}\\ \file{input.bin} + side files};
+\node[b, left=of w] (r) {\code{Model.run}\\ solver subprocess};
+\node[b, left=of r] (res) {\code{Results}};
+\draw[ar] (c) -- (bm); \draw[ar] (bm) -- (mo); \draw[ar] (mo) -- (w); \draw[ar] (w) -- (r); \draw[ar] (r) -- (res);
+\end{tikzpicture}
+\caption{Pre-processing chain.}
+\end{figure}
+
+\paragraph{Meshes of the parts} (\src{case.py}{build\_part\_mesh}, \code{build\_mesh}). Each part is built from its
+sources (generators, sketches, imported \file{.inp}/\file{.npz} meshes, CAD volumes), placed by its rigid transformations
+(assembly), and its coincident nodes are merged with the tolerance \code{merge\_tol}
+(\src{case.py}{merge\_coincident}: two shifted grids of cell size $tol$, so that pairs straddling a cell boundary are
+caught). Disabled parts are removed (\code{active\_case}).
+
+\paragraph{Model} (\src{case.py}{build\_model}). The \code{Model} of \file{model.py} receives the global nodes, one
+material per case material (normalised), and one block per part and element type with the per-part options
+(hourglass override, integration, distortion control, geometric erosion, rigid body, phase-field settings, SPH
+conversion), the material axes per element, the initial conditions, the boundary conditions (selections converted to
+node lists, \code{select\_nodes}), the loads (\code{add\_loads}), the interactions (\code{add\_interactions}) and the
+history sets. \code{check\_case} lists the inconsistencies before a run (missing materials, empty selections, overlaps,
+unit warnings of user subroutines\dots).
+
+\section{Geometry and meshing}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Mesh type & Method (module)\\
+\midrule
+Structured (mapped) & transfinite interpolation of 4-sided faces; 3 or $\ge5$ sides split around a central point;
+                      O-grids for disks and rings; partitions of the profile into faces with matched edge counts
+                      (\file{sketch.py}, \file{partition.py}: automatic partitioning by patterns, repair, block
+                      decomposition or medial axis)\\
+Perturbed & structured topology with randomly displaced inner nodes (volume and outline kept), to break the
+            symmetry of crack paths (\file{meshgen.py})\\
+Random & unstructured hexahedra with random orientation without Gmsh: Poisson-disk seeding (corners, edges, faces,
+         volume), Delaunay tetrahedralisation improved by ODT smoothing and sliver removal, each tetrahedron split into
+         4 hexahedra (\file{randmesh.py})\\
+Free & Gmsh: tetrahedra, or hexahedra swept from recognised extruded or revolved CAD volumes (\file{cad.py},
+       \file{sweep.py}, with a check of the total volume and centre of mass, Pappus theorem for revolutions)\\
+Radial & scaled copy of the face meshed inside, lines normal to its outline outside\\
+Voxel & Cartesian grid of a closed surface (ray casting), made manifold, boundary nodes optionally trimmed onto the
+        surface with element-quality back-off (\file{voxel.py})\\
+\bottomrule
+\end{tabularx}
+\caption{Mesh types (\src{case.py}{MESH\_TYPES}).}
+\end{table}
+
+\paragraph{Sketches.} A sketch is a set of lines, arcs and circles (with construction and partition lines) in a plane;
+closed loops are found by sharing end points within $10^{-6}$ of the profile size, nested loops are holes (even/odd
+rule). The profile is extruded along $X$, $Y$ or $Z$ or revolved about an axis of its plane (right-hand rule)
+(\file{sketch.py}). Features (\file{features.py}): construction planes and pockets cut by extruding or revolving a
+profile, suppressible and editable.
+
+\paragraph{Imported meshes.} \file{inp\_reader.py} reads ``flat'' files or files with parts, assembly and instances
+(translation then rotation of each instance), node and element sets, material orientations (rectangular or
+cylindrical, discrete per element, composite sections), materials, boundary conditions, loads and interactions. A part
+with several sections of different materials is split into one Cobra part per material. Full-integration hexahedra of
+the file are read as fully integrated (C3D8); a \code{*Plastic} table of more than two lines becomes a piecewise-linear
+hardening.
+
+\paragraph{Mesh quality.} \file{meshcheck.py} computes per element the exact volume, scaled Jacobian, edge ratio, face
+angles, warpage, dihedral angles, the characteristic length \emph{as in the solver} and the stable step $l_e/c$ with
+$c = \sqrt{M/\rho}$, the size ratio with the neighbours, and per part the topology (unused nodes, duplicates, unmerged
+coincident nodes, inner free faces, non-manifold edges, disjoint pieces), volume, mass, inertia and overlaps.
+
+\section{Composite laminates and material orientations}
+
+\file{composite.py} replicates a ply along the stacking axis with a lay-up (\code{[0/90]s}, \code{[0/±45/90]s},
+\code{[0\_2/90]}\dots). Composite frame: axis 3 = stacking axis, axis 1 = 0° direction in the plane of the plies,
+$Y_c = Z_c\times X_c$; a ply of angle $\theta$ has the material axes
+\begin{equation}
+\vect a_1 = \cos\theta\,\vect X_c + \sin\theta\,\vect Y_c, \qquad \vect a_2 = \vect Z_c\times\vect a_1, \qquad
+\vect a_3 = \vect Z_c
+\end{equation}
+The ply frame can be global (constant), local (following the curvature of the plies, orthonormal) or local skew
+(axes 1 and 2 tangent to the plies, axis 3 along the stacking direction: non-orthonormal, the solver then works with
+conjugate stresses). \file{orient.py} generates axes from the skeleton line of a part (centroids of successive sections,
+axis 1 along the line, axis 3 towards the element centre).
+
+\section{Interactions, loads and sets}
+
+\paragraph{Surfaces and Tie} (\file{interactions.py}). Exterior faces are the faces owned by a single element
+(\code{exterior\_triangles}, quadrangles split in triangles). Tie slave nodes are projected on the master triangles
+(\code{project\_on\_surface}: k-d tree on the facet centres, closest point on each candidate triangle, barycentric
+weights; nodes farther than the tolerance are not tied). Contact pairs pass their sides (blocks) and parameters; the
+solver builds the current surfaces itself. \code{interpenetration} detects initial overlaps (points inside elements,
+hexahedra split into tetrahedra).
+
+\paragraph{Loads} (\file{loads.py}). Pressure surfaces are grown from a clicked face across neighbouring faces whose
+angle stays below a limit, or made of the faces whose nodes are all selected. Amplitudes are tables or expressions of
+$t$ (\code{sin}, \code{exp}, \code{step}, \code{ramp}, \code{smooth}, \code{tri}\dots) sampled into tables. Spatial
+amplitudes multiply the load of each face by a formula evaluated at the face centre with a linear, spherical or
+cylindrical coordinate.
+
+\paragraph{Selections and sets.} Node selections are of type \code{nodes} (mouse), \code{elements}, \code{nset},
+\code{part}, \code{all}, \code{plane}, \code{box}, \code{cylinder} (\src{case.py}{select\_nodes}), optionally restricted
+to a part. Sets are frozen at launch (\file{sets.npz}); sets with their own output interval and output fields are
+written to \file{input.bin} with a per-set output mask (\src{model.py}{output\_mask}).
+
+\paragraph{SPH conversion} (\file{sph.py}). Each hexahedron becomes $k^3$ particles at the centres of its parametric
+sub-cells (volume = Jacobian $\times$ parametric volume), each tetrahedron 1 particle (or 4 + the central octahedron
+for $k > 1$); smoothing length $h = h_{\mathrm{fac}}V^{1/3}$ ($h_{\mathrm{fac}}\approx 1.2$--$1.5$: 40 to 100
+neighbours).
+
+\section{Conversion of a 3D case into an axisymmetric case}
+\file{axisym.py} (\code{convert\_case}) builds a 2D axisymmetric case ($x$ = radius, $y$ = coordinate along the axis)
+from a 3D case and its mesh, about an axis $(\bm o, \bm a)$.
+\paragraph{Axis.} When its point is not given, it is located from the geometry (\code{locate\_axis}): among the centre
+of the bounding box in the plane normal to the axis, its four corners (vertex of a sector model) and the origin, the
+candidate kept minimises the relative spread of the outer radius of the nodes over 36 angular bins.
+\paragraph{Sector and meridian plane.} The angles of the nodes about the axis give the angular range $D$ covered by
+the model ($D = 2\pi$ when the largest angular gap is a mere mesh division); the meridian half-plane is its bisector
+(radial direction $\bm e_r$, normal $\bm e_n = \bm a\times\bm e_r$), so that it cuts the solid of a sector model.
+\paragraph{Profiles.} A part made of a sketch revolved about the same axis keeps its entities, mapped affinely into
+$(r, z)$ (lines, arcs, circles, mesh settings). Any other part is cut: the exterior triangles of its mesh (or the
+display surface of a geometry-only part) crossed by the plane $(\bm x - \bm o)\cdot\bm e_n = 0$ give segments whose
+end points are identified by the crossed edges, chained into closed loops; each loop is clipped to $r \ge 0$
+(Sutherland--Hodgman, the part beyond the axis being the mirror image), simplified by Douglas--Peucker
+(tolerance $0.02\,h$) and turned into the line entities of a planar sketch meshed freely at the element size $h$
+(median edge of the 3D part, or the size given). The section is computed in 36 meridian half-planes (spread over
+90\,\% of the sector for a sector model) and a section of median area is kept, the largest of those within 1\,\% of
+the median (through the nodes of a faceted skin): a local feature present on a minority of the angles (radial hole,
+flat, bolt holes) does not cut the profile. A spread of the areas above 2\,\% is reported (local features or a part
+that is not axisymmetric).
+\paragraph{Overlaps.} The sections of neighbouring parts may overlap (chords of the faceted 3D surfaces, interference
+in the geometry). With \code{remove\_overlaps} (\code{resolve\_overlaps}), the parts are taken by decreasing section
+area; each loses the region it shares with the larger ones (and with the exact profiles of revolved sketches): its
+loop is walked, the crossings with the boundary of the other part are found, and every stretch inside the other part
+is replaced by the boundary of that part between the entry and exit points, along the way lying inside the loop
+(\code{subtract\_polygon}; vertices perturbed by $10^{-7}h$ against exact degeneracies). Both parts then touch along a
+common boundary. A loss deeper than the element size is reported (interference). Sections with holes are not
+processed. Every section is finally cleaned for the free mesher (\code{clean\_loop}): points closer than $0.05\,h$
+merged, spikes (edges going back on themselves) and nearly aligned points removed, slivers below $0.01\,h^2$
+dropped.
+\paragraph{Quantities.} The axisymmetric elements represent the full body (weights $2\pi r$): the extensive data of
+a sector model are multiplied by $f = 2\pi/D$ — concentrated forces, a force per node being first converted into the
+total force of the selection of the 3D mesh. Pressures, tractions, velocities, temperatures, material and
+interaction parameters are intensive and unchanged. Vectors keep their axial component; components normal to the
+axis (not axisymmetric) are dropped with a message. Selections: planes normal to the axis become planes $y$ =
+const, boxes (axis along X, Y or Z) the box $[r_{min}, r_{max}]\times[z_0, z_1]$ of their radial extent, cylinders
+about the axis a radial band; symmetry planes containing the axis are dropped (automatic in axisymmetry); manual
+selections and node sets of the 3D mesh are dropped. Element types: C3D8R $\to$ CAX4R, C3D8 (or full integration)
+$\to$ CAX4, C3D4 $\to$ CAX3.
+
+\section{Export of the meshed model to an .inp file}
+\file{inp\_writer.py} (\code{export\_inp}) writes the assembled, meshed case as a keyword input file for explicit
+dynamics: one \code{*Part} per part (local node and element numbering) instanced at the identity, an element set and
+a \code{*Solid Section} per material (thickness of the planar parts), the per-element material axes of the laminates as
+an element \code{*Distribution} used by an \code{*Orientation}; the materials translated into the keyword options
+(inverse of the import: density, elasticity, plasticity tabulated from the Cobra hardening law or Johnson--Cook when
+the thermal softening is Johnson--Cook, rate dependence, heating, Us--Up equation of state, damage initiation with an
+instantaneous \code{*Damage Evolution} for the deletion, user materials); node sets and element-based surfaces (faces
+of the elements matched to S1\dots S6) in the assembly for the boundary conditions, initial conditions, loads and
+interactions; one \code{*Step} with \code{*Dynamic, Explicit} (scale factor of the time step, adiabatic heating),
+\code{*Bulk Viscosity}, the conditions and loads, the contact definitions and output requests. Units SI or
+mm--t--s--MPa (lengths $\times 10^3$, stresses $\times 10^{-6}$, densities $\times 10^{-12}$, velocities $\times 10^3$,
+energies per area $\times 10^{-3}$, stiffnesses per area $\times 10^{-9}$); the constants of the user materials are
+written as given. Planar and axisymmetric models: nodes $(x, y)$, CPE / CPS / CAX elements (the fully integrated quadrangles,
+absent from the explicit element library, written with reduced integration), out-of-plane degrees of freedom left
+out, model space recalled in the heading. Everything that has no keyword equivalent is returned as a list of remarks. The file is read back by
+the import with the same nodes, elements, orientations, conditions, loads, materials and interactions
+(\file{tests/test\_inp\_export.py}).
+
+\section{File / routine summary}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Operation & File & Function\\
+\midrule
+Case I/O, embedding, missing files & \file{case.py} & \code{save\_case}, \code{load\_case}, \code{embed\_files}\\
+Meshes of the parts & \file{case.py} & \code{build\_part\_mesh}, \code{build\_mesh}, \code{merge\_coincident}\\
+Solver model & \file{case.py} & \code{build\_model}, \code{check\_case}\\
+Node selections & \file{case.py} & \code{select\_nodes}\\
+Input file, launcher & \file{model.py} & \code{Model.write}, \code{Model.run}\\
+Sketches, partitions & \file{sketch.py}, \file{partition.py} & \code{auto\_partition}, \code{partitioned\_mesh}\\
+Random hexahedra, voxels & \file{randmesh.py}, \file{voxel.py} & \code{voxel\_mesh}\\
+\file{.inp} reading & \file{inp\_reader.py} & \code{inp\_interactions}\dots\\
+Laminates, orientations & \file{composite.py}, \file{orient.py} & \code{skeleton\_line}, \code{skeleton\_axes}\\
+Tie projection, overlaps & \file{interactions.py} & \code{project\_on\_surface}, \code{interpenetration}\\
+Mesh quality & \file{meshcheck.py} & ---\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Limitations, assumptions and points to check}
+\begin{itemize}
+  \item Coincident nodes are merged within \code{merge\_tol} inside a part only; parts are connected by interactions
+        (or by a common node merge when imported together with \code{merge=True}).
+  \item Tie slave nodes farther than the tolerance from the master surface are silently not tied (the interface reports
+        their number).
+  \item The random hexahedral mesh has about 4 to 5 times more elements than a structured mesh of the same size and a
+        smaller critical step (module header).
+  \item Expressions of amplitudes are sampled into tables: very fast variations must be resolved by the sampling.
+  \item Axisymmetric conversion: parts other than revolved sketches are represented by the section of median area
+        among 36 meridian half-planes; a part whose section varies with the angle is only reported. Overlaps between
+        sections are removed by polygon difference (the smaller part yields); a part mostly inside another is kept as
+        it is.
+  \item \file{.inp} export: models without a keyword equivalent are listed, not translated; fully integrated 2D
+        quadrilaterals are written as reduced-integration elements; user-material constants are written in the units
+        of the user material.
+\end{itemize}

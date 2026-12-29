@@ -1,0 +1,736 @@
+\chapter{The graphical interface}
+\label{ch:gui}
+
+This chapter is the reference of the interface: every tab, dialog and option, in the order in which a case is built.
+The underlying algorithms are described in Parts~\ref{part:theory} and~\ref{part:prepost}; the complete list of
+parameters with their defaults is in Part~\ref{part:reference}. Every panel has a \textbf{?} button that opens the
+contextual help at the right section; \textbf{F1} opens the help of the current tab or of the dialog in front, and
+the tooltips of the fields recall the role of each setting.
+
+\section{Main window}
+
+The tabs on the left build the case; the 3D view on the right shows the model, then the results. The tabs are, in
+order: \emph{Parts}, \emph{Mesh}, \emph{Assembly}, \emph{Materials}, \emph{Interactions}, \emph{Boundary conditions},
+\emph{Initial conditions}, \emph{Loads}, \emph{Sets}, \emph{Job} and \emph{Results}. The status bar shows the model
+type, the state of the meshing kernels and of Gmsh, the progress of long operations (meshing runs in a worker thread:
+percentage and part in progress at the bottom left, the window stays responsive), the job progress and the meshing
+strategy retained for CAD parts.
+
+\subsection{Mouse and view toolbar}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{View toolbar.}\\
+\toprule
+Tool & Usage\\
+\midrule\endfirsthead
+\toprule
+Tool & Usage\\
+\midrule\endhead
+\bottomrule\endfoot
+Rotate / pan / zoom & left button / middle button or Shift + left / wheel\\
+Standard views & isometric, XY, YZ, XZ planes and their opposite sides (Ctrl+1 to Ctrl+7), fit, \emph{Parallel}
+                 projection\\
+\emph{Selection} & drag a \textbf{rectangle} (corner to corner) or a \textbf{circle} (from the centre) with the left
+                   button: the nodes inside are selected; modes \emph{Replace}, \emph{Add}, \emph{Remove}
+                   (Shift = add, Ctrl = remove whatever the mode); a simple click selects one node; \emph{Visible
+                   nodes} or \emph{Through the thickness}. Turn the mode off to rotate again. \emph{Clear} empties the
+                   selection, \emph{Set\ldots} makes a set of it\\
+\emph{Probe} & click an element (results): values at the element and at the nearest node, coordinates and
+               displacement; the element and node stay highlighted when the frame or field changes;
+               \emph{Time history at the probed point\ldots} plots all the frames\\
+\emph{Measure} & click two nodes: distance and $dx$, $dy$, $dz$ (current and initial distance in the results);
+                 written in the journal\\
+\emph{Dark mode} & day / night theme (Ctrl+Shift+N), remembered\\
+\end{longtable}
+}
+
+\subsection{Display toolbar}
+
+\begin{itemize}
+  \item \textbf{Performance}: only the outer faces of the solid elements are sent to the display (smooth rotation of
+        large models); cuts then show the skin only; selections and results are unchanged.
+  \item \textbf{Outlines} and angle (30$^\circ$ by default): geometric edges of each part (boundaries, sharp edges
+        beyond the angle and silhouette of smooth surfaces recomputed when the view turns), on the model and on the
+        results; with \emph{Show mesh edges} unticked only these lines remain.
+  \item \textbf{Opacity} slider (5--100\,\%) to see inside the matter.
+  \item \textbf{Cut planes} (menu \emph{Planes}): $\perp X$, $\perp Y$, $\perp Z$ and any normal $\vect n$, active
+        together, each with its position slider and \emph{Flip}; half-space (normal side removed; several planes:
+        common kept side, or only the common corner removed) or slice; whole elements or exact cut; planes can be
+        drawn. The colour limits stay those of the whole model and the probe works on the cut view.
+\end{itemize}
+
+\emph{View $\blacktriangleright$ Display settings\ldots} sets the background (plain or gradient), the text colour and
+the font sizes of the information, of the colour bar (title, labels, number of labels) and of the probe; settings are
+applied at once and remembered.
+
+\subsection{Enabling and disabling items}
+
+In the tables of parts, interactions, boundary conditions, initial conditions, loads and sets, untick the first column
+(or right click $\blacktriangleright$ \emph{Disable selection}) to keep an item in the case without sending it to
+the solver (saved with \code{"enabled": false}). A disabled part is drawn in grey and the items that depend on it
+(conditions, contacts, sets\ldots) are ignored too, with a message in the log; manual node selections are renumbered
+automatically. \emph{Selection $\blacktriangleright$ Enable all model items} re-enables everything. This is the
+quickest way to run what-if studies.
+
+\subsection{Menus}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Menus of the main window.}\\
+\toprule
+Entry & Effect\\
+\midrule\endfirsthead
+\toprule
+Entry & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+\multicolumn{2}{l}{\textbf{File}}\\
+New case (Ctrl+N) & empty case of a chosen model type (3D, 2D planar, 2D axisymmetric)\\
+Open case\ldots (Ctrl+O), Save case (Ctrl+S), Save case as\ldots & \file{.cobra.json} files; \emph{Save as} can
+      write a \textbf{self-contained case} (Section~\ref{sec:gui:selfcontained})\\
+Model type (3D / 2D / axisymmetric)\ldots & changes the type of the case (parts meshed with the other type must be
+      re-meshed); the type is shown in the status bar\\
+Convert to 2D axisymmetric\ldots & 3D models: new axisymmetric case about a chosen axis
+      (Section~\ref{sec:wf:axi})\\
+Replay journal (.rpy)\ldots, Show journal file & journal of the operations (Chapter~\ref{ch:scripting})\\
+Import meshes\ldots (Ctrl+I) & same as \emph{Import files\ldots} of the Parts tab\\
+Load results\ldots & opens the results of a job folder\\
+Export to ParaView & \file{.vtu} per frame + \file{.pvd} series\\
+Export the meshed model (.inp)\ldots & assembled meshed model as a keyword file (Chapter~\ref{ch:inp})\\
+Screenshot\ldots, Quit (Ctrl+Q) & \\
+\multicolumn{2}{l}{\textbf{View}}\\
+Standard views, Parallel, Dark mode, Display settings\ldots, Measure, Axes, Full screen (F11) & \\
+\multicolumn{2}{l}{\textbf{Selection}}\\
+Selection, Enable all model items, Clear selection, New BC from selection\ldots, New initial velocity from
+selection\ldots & \\
+\multicolumn{2}{l}{\textbf{Help}}\\
+Help on the current tab or dialog (F1); Quick start, Elements and hourglass, Materials, Contact and interactions,
+Explicit time integration, Results, Troubleshooting & contextual help window with table of contents and search
+(Ctrl+F); it stays usable when opened from a modal dialog\\
+\end{longtable}
+}
+
+\subsection{Self-contained cases and missing files}
+\label{sec:gui:selfcontained}
+
+\emph{File $\blacktriangleright$ Save case as\ldots} with the option \emph{Self-contained case} stores the external
+files used by the case (meshes \file{.inp} / \file{.npz}, including those of batch meshing, CAD geometries,
+surfaces) inside the \file{.cobra.json}, compressed (zlib + base64, section \code{embedded\_files}, paths replaced by
+\code{embedded:<hash>/<name>}). The user subroutines (VUMAT and \code{vudegrade} sources) are stored only if
+\emph{also store the user subroutines} is ticked (confidential code is not embedded by default). At opening, the
+files are extracted once into a content-addressed cache (\code{COBRA\_EMBED\_DIR}). The case stays self-contained at
+the next saves (Ctrl+S) until a \emph{Save case as\ldots} without the option.
+
+When a file referenced by a case no longer exists (moved folder, case copied to another computer), a dialog shows the
+file and the parts or materials that use it, and offers to \emph{locate} it (the other missing files found in the
+same folder are relocated too), to \emph{search a folder} and its sub-folders by file name, to ignore it or to ignore
+all. Save the case afterwards (the title is marked ``*'').
+
+\section{Parts tab}
+\label{sec:gui:parts}
+
+A part is a mesh (or a geometry still to be meshed) with one material and its own options. The table gives, for
+each part: name, material, numbers of elements and nodes, \textbf{volume} (exact; $2\times2\times2$ integration for
+hexahedra), \textbf{mass} (when a material is assigned), position and sources; the total of the active parts is shown
+below. Multiple selection: Ctrl / Shift + click, Ctrl+A.
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Parts tab.}\\
+\toprule
+Button & Effect\\
+\midrule\endfirsthead
+\toprule
+Button & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+Add geometry\ldots & 2D sketch extruded, revolved or swept along a path (Section~\ref{sec:gui:sketch})\\
+Import files\ldots & several \file{.inp} / \file{.npz} meshes at once, CAD files (STEP, IGES, BREP)
+                     (Section~\ref{sec:gui:import})\\
+Edit\ldots (double-click) & Part window: name, material, rigid body, geometry, sources, scale, 2D formulation and
+                            thickness; with several parts selected, the material is applied to all of them\\
+Delete, Merge selection & merged parts become one mesh (coincident nodes merged)\\
+Material of the selected parts\ldots & same material for all the selected parts\\
+Composite laminate from a part\ldots & stack of copies of a ply (Section~\ref{sec:gui:composite}); 3D only\\
+Pocket (cut)\ldots, Datum plane\ldots & features of a sketched part (Section~\ref{sec:gui:features})\\
+Edit feature\ldots, Suppress / resume, Delete feature & on the \emph{Features} list of the selected part\\
+\end{longtable}
+}
+
+Check boxes: \emph{Show the datum planes in the 3D view} (translucent orange) and \emph{Show material axes at the
+nodes} (axes 1 red, 2 green, 3 blue; one node out of $n$ beyond 20\,000 nodes).
+
+\paragraph{Part window.} \emph{Name}, \emph{Material}, \emph{Rigid body} (the part moves as a solid: centre of mass
++ rotation, no stress; elastic material only, used for the time step and the contact stiffness;
+Section~\ref{sec:rigid}), \emph{Geometry} (generator and dimensions, sketch with \emph{Edit geometry (sketch)\ldots},
+or files with the \emph{Scale factor of the files}); in 2D planar models \emph{2D formulation} (plane strain or plane
+stress) and \emph{Thickness} (m). The mesh and element settings are in the Mesh tab.
+
+\paragraph{Unmeshed parts.} A part created by \emph{Add geometry\ldots}, a generator or a CAD import is first a
+\textbf{geometry}: the view shows its true surface (arcs every 3$^\circ$, CAD skin triangulated by Gmsh according to
+the curvature), the table gives its exact volume and mass and shows ``not meshed''. It is meshed in the Mesh tab or,
+after confirmation, when the job is run. Geometric selections (plane, box, cylinder, part) remain valid after meshing;
+manual selections made on the geometry must be redone on the mesh. Imported \file{.inp} / \file{.npz} meshes and
+laminates are always meshed.
+
+\subsection{Sketcher (Add geometry)}
+\label{sec:gui:sketch}
+
+\paragraph{Drawing tools.} \emph{Line} (polyline: click the start point to close, right click or Esc to finish),
+\emph{Rectangle}, \emph{Circle} (centre then point), \emph{Arc} (centre, start, end --- Shift: clockwise) or
+\emph{Arc (3 points)}, \emph{Tangent arc} (from the end of a line or arc, chained until right click), \emph{Fillet}
+(radius, then click the vertex common to two lines), \emph{Construction} (axis line, not meshed), \emph{Partition
+lines} (in partition mode), \emph{Select} (click, Shift + click, drag a vertex, double-click to edit the coordinates,
+Del).
+
+\paragraph{Constraints and dimensions.} \emph{Fix} (locks a vertex or centre at its current coordinates; click again
+to release; \emph{Fix all points}), \emph{Horizontal / Vertical} (click a line; click again to remove),
+\emph{Dimension}: radius of an arc or circle; otherwise two picks --- point + point: true, horizontal or vertical
+distance; point + line: distance to the line; line + line: distance between parallel lines or angle; line + click in
+the void: length. The geometry is recomputed by least squares (closest geometry satisfying the constraints); existing
+horizontal / vertical lines and tangencies (fillets, tangent arcs) are kept (option); an incompatible or
+over-constraining dimension is refused without changing anything. Dragging a vertex also respects the constraints.
+Double-click a dimension or use the list \emph{Constraints and dimensions} to change or delete it.
+
+\paragraph{Input.} Snapping to vertices and centres (green mark), then to the grid (adjustable pitch); keyboard input
+\code{u, v} or \code{@du, dv} (relative) + Enter; wheel = zoom, right / middle drag = pan; Undo / Redo (Ctrl+Z /
+Ctrl+Y); sketch unit mm or m. \textbf{Templates}: rectangle, disc, quarter disc (Taylor bar), ring, plate with a hole.
+Closed loops form the profile, inner loops are holes; an open, branched or self-intersecting profile is reported (red
+points).
+
+\paragraph{Shape.} \textbf{Extrusion} along X (sketch in the YZ plane), Y (XZ) or Z (XY), depth (negative: opposite
+direction); \textbf{Revolution}: sketch plane (XY, YZ, XZ), axis = vertical or horizontal axis of the sketch or a
+construction line, angle in degrees (90 = quarter, 360 = full; right-hand rule). A profile touching the axis gives
+degenerate prisms in C3D8R (a warning says so; extrude a disc for a full cylinder, or use the hybrid mesh).
+\textbf{Sweep along a path}: the profile is swept along a planar sketch of lines and tangent arcs (elbow, curved rail;
+a circle gives a closed ring) or a helix (radius, pitch, number of turns, axis), with minimal-rotation frames;
+hexahedra or tetrahedra (no pockets on these parts). At validation the editor checks that the profile can be meshed.
+In 2D models the profile itself is the part (no extrusion).
+
+\subsection{Features: pockets and datum planes}
+\label{sec:gui:features}
+
+\textbf{Pocket (cut)\ldots} removes matter from a sketched part, by extrusion (blind with a depth, through, through
+both sides, symmetric about the plane) or by revolution (angle about an axis of the sketch, a construction line or
+the axis of the part) of a sketch drawn on a principal plane, a datum plane or a \textbf{face of the part}
+(\emph{From face\ldots}: click the face; plane face: plane of the face, outward normal; cylindrical face: tangent plane
+at the clicked point; the axis of a revolved pocket can be picked with \emph{Select line\ldots} on a straight edge).
+The sketch editor of the pocket shows the outline of the part in that plane (grey dashed; its vertices and centres
+snap). Default direction: into the matter (\emph{Reverse direction} for the other side).
+
+\textbf{Datum plane\ldots}: offset from a plane, on a face (click), through 3 points, rotated by an angle about an
+axis (X, Y, Z or a line), tangent to a cylindrical face (azimuth; cylinders of the part offered), normal to a line at
+a point, mid-plane between two planes; common options: offset along the normal, flipped normal, rotation of the
+$U, V$ axes of the sketch.
+
+Pockets \textbf{compatible with the sweep} (parallel to the extrusion, revolved about the axis of a revolution, axial
+hole of a revolution) keep the exact geometry without Gmsh and a swept hexahedral mesh: the pocket outline is imprinted
+in the profile (partition lines), the sweep is cut at the pocket limits and the elements of the pocket removed.
+Pockets on a \textbf{side face} of an extruded part are handled by re-sweeping the part along the pocket direction
+when its profile is monotonic along that direction, otherwise by cutting the part beside the pocket and tying the two
+hexahedral regions (internal tie created automatically); option \emph{Side pocket} of the Mesh dialog: tied cut
+(default), single sweep (stretched elements) or free mesh. Other pockets (radial hole, side pocket on a non-monotonic
+profile) go through OpenCASCADE (Gmsh): exact display and free 3D mesh. A meshed part that can no longer be meshed
+after a pocket returns to the geometry state (message).
+
+\subsection{Importing files}
+\label{sec:gui:import}
+
+\emph{Import files\ldots} accepts several files at once: one part per file and per instance of an \file{.inp}, or
+everything merged into one part. Options: \emph{Scale factor $\to$ m} (0.001 for millimetres); for \file{.inp}
+assemblies, \emph{Import the .inp interactions}, \emph{Import boundary conditions, initial conditions and loads},
+\emph{Import compatible materials} (all ticked by default; Chapter~\ref{ch:inp}); for CAD files, the mesh size and
+the CAD elements (free C3D4, free C3D8R = 4 hexahedra per tetrahedron, or hybrid).
+
+\paragraph{CAD files.} A STEP / IGES / BREP file is first imported as a \textbf{geometry only}, meshed later in the
+Mesh tab. When Gmsh fails on a difficult geometry (``Identical points in triangulation'', degenerate cone vertex,
+tiny faces), fallback strategies are tried in order --- shape healing + random factor $10^{-6}$, MeshAdapt surface
+algorithm, Delaunay / HXT --- for the display surface as for the mesh; the strategy retained is shown in the status
+bar. If no surface can be produced, the part is displayed as its bounding box (volume and mass stay exact) and the
+meshing gives a clear message. CAD volumes recognised as extrusions or solids of revolution can be meshed in
+\textbf{swept hexahedra} (Section~\ref{sec:gui:mesh}).
+
+\subsection{Composite laminates}
+\label{sec:gui:composite}
+
+\emph{Composite laminate from a part\ldots}: choose the \emph{Base part} (one ply; its thickness is measured between
+its lower and upper faces along the stacking axis), the \emph{Laminate name}, the \emph{Stacking axis} (axis 3 of the
+composite), the \emph{0$^\circ$ direction} (axis 1, among the two other global axes; axis 2 = 3 $\times$ 1), the
+\emph{Lay-up sequence} (predefined, or typed: \code{0, 45, 90, -45}, \code{[0/+-45/90]s}, \code{[0/90]2s},
+\code{[0\_2/90]}), the \emph{Number of plies} (the sequence is repeated), the \emph{Stacking pitch} (ply thickness:
+contiguous plies, or a given distance $\geq$ thickness: gap between plies), the \emph{Ply axes} (global: constant
+composite frame; local: follows the curvature, orthonormal; local non-orthonormal: tangent fibres, axis 3 = stacking
+axis --- strains projected $\ten Q^T\ten\varepsilon\ten Q$, conjugate stresses $\ten Q^{-1}\ten\sigma\ten Q^{-T}$,
+also for Hashin and for user materials, which receive their inputs in the ply axes like with a material orientation),
+and the \emph{Interfaces}: one part with common nodes (perfectly bonded, one block per ply), or one part per ply tied,
+in contact with friction, or linked by \textbf{cohesive interfaces} (law given in the dialog). Option \emph{Mesh of
+each ply aligned on its fibres} (separate plies, sketched base ply extruded along the stacking axis): each ply is
+remeshed along its angle. \emph{Replace the base part with the laminate}. A ply at angle $\theta$ has its fibres
+(material axis 1) at $\theta$ from axis 1 of the composite about axis 3; the moduli of the orthotropic material are
+expressed in these axes, which rotate with the part in the assembly and with the matter during the computation.
+
+\section{Mesh tab}
+\label{sec:gui:mesh}
+
+One row per part: elements per type, nodes, mesh type, elements, divisions or size, formulation, element controls,
+phase-field. For a laminate, the mesh of the elementary ply is edited and applied to all the plies.
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Mesh tab.}\\
+\toprule
+Button & Effect\\
+\midrule\endfirsthead
+\toprule
+Button & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+Edit mesh\ldots (double-click) & Mesh dialog of the part (below)\\
+Element controls of the selection\ldots & hourglass, distortion control, geometric erosion and integration applied to
+                                          several parts at once\\
+Mesh selected parts, Mesh all parts & build the meshes (worker thread, progress in the status bar)\\
+Delete mesh (geometry only), Regenerate mesh & back to the geometry; remesh after a change\\
+Batch meshing\ldots & meshing of many fragment surfaces (Section~\ref{sec:gui:batch})\\
+Analyze mesh of the selected parts\ldots & quality report (Section~\ref{sec:gui:meshcheck})\\
+Generate material orientation, Remove orientation & axes from a skeleton line (Section~\ref{sec:gui:orient})\\
+\end{longtable}
+}
+
+Check boxes: \emph{Show the mesh seeds of the lines} (division points before meshing: red on lines with an imposed
+seed, yellow elsewhere; updated live while editing), \emph{Show the mesh overlaps between parts} (elements with a
+node inside another part, in red), \emph{Show the skeleton lines and the material axes}, \emph{Show mesh edges}.
+Partition lines (drawn, Smart partition, sweep cuts) are shown in violet before meshing.
+
+\subsection{Mesh dialog}
+
+\paragraph{Elements.} C3D8R (hexahedra), C3D4 (tetrahedra, 24 per hexahedron for structured meshes) or \textbf{C3D8R +
+C3D4 hybrid}: hexahedral mesh in which every hexahedron whose quality (smallest corner Jacobian over the mean
+Jacobian; 1 = cube) is below the threshold (0.2 by default) is replaced by valid tetrahedra sharing its nodes (faces
+split consistently on both sides): typically the degenerate prisms on the axis of a revolution. In 2D:
+CPE/CPS/CAX 4R, 4 or 3 (the formulation comes from the model type and the part).
+
+\paragraph{Mesh type.} \textbf{Structured} (mapped: 4-sided profile by transfinite interpolation; 3 or $\geq 5$ sides
+around a central point or with 4 chosen corners; disc as an O-grid; ring between concentric or eccentric circles;
+profiles with holes: O-ring around each circular hole, rectangular holes, Cartesian grid or central rectangle + ring;
+several layouts tried, the best kept, otherwise a message advises the free mesh); \textbf{Random: perturbed nodes}
+(same topology, amplitude as a fraction of the edge $\leq 0.45$, random seed: breaks the symmetry of crack paths,
+volume and outline kept); \textbf{Random: unstructured} (random element orientation, no Gmsh); \textbf{Free}
+(Delaunay triangulation of the profile swept in layers: C3D8R = 3 quadrangles per triangle, C3D4 = 3 tetrahedra per
+prism; or free 3D by Gmsh); \textbf{Radial} (scaled copy of the face meshed inside, lines normal to its outline
+outside: face, scale factor, rounding, outer / inner size ratio, divisions around); \textbf{Cartesian grid (voxels)}
+(hexahedra aligned with X, Y, Z, boundary stepped or trimmed onto the surface); \textbf{Fibre-aligned} (grid of
+quadrangles at a given angle joined to the outline by a band of free quadrangles).
+
+\paragraph{Divisions.} By number of elements (on the largest dimension of the profile and through the thickness /
+around the revolution), by number per direction (axes of the sketch plane + sweep; box: X, Y, Z; quarter cylinder:
+section and axis), by element size or by size per direction. \textbf{Select line\ldots} (non-modal: the lines of the
+part are highlighted in orange; a click picks the nearest within 15 pixels) asks for the number of elements of a line,
+arc or circle of the sketch (the opposite line of a mapped face follows), of a sweep edge or of a generator direction;
+\emph{Clear line seeds}. Bias: number of elements and single or double progression (ratio last / first element,
+reversible), also along the sweep. Two different seeds on opposite sides of a face: the face is meshed freely in
+quadrangles, conforming with its neighbours; an odd seed on a free face becomes the next even number.
+
+\paragraph{Partitions.} \emph{Partition face\ldots} opens the sketcher in partition mode: the lines drawn cut the
+profile into faces without being part of its outline; each 4-sided face is meshed by transfinite interpolation, the
+numbers of elements of the edges being matched between neighbouring faces (conforming mesh). \textbf{Smart partition}
+cuts the profile automatically into 4-sided faces (patterns by topology, then face by face, then blocks as a last
+resort); each candidate is checked (4-sided faces, complete area, compatible counts, no inverted element) and the
+numbers of elements are matched by integer linear programming (SciPy). \emph{Partition sweep\ldots} cuts the extrusion
+(positions in m) or the revolution (in $^\circ$) into segments with their own number of layers. \emph{Smooth the size
+transitions across the partition lines} (number of rows): sizes on both sides of a partition are equalised without
+inverting an element or degrading the minimum angle.
+
+\paragraph{Smoothing, refinement, medial axis.} Smoothing \emph{standard} (orthogonal boundary rows) or
+\emph{Winslow} (elliptic smoothing of the mapped faces, number of iterations). \emph{Refinement zones\ldots}:
+rectangle, circle or band around a sketch line, level $n$ = $n$ subdivisions $3\times3$, conforming all-quadrangle
+transitions over one row (hexahedra after the sweep). \emph{Medial axis}: profile cut automatically along its medial
+axis (T, L, cross, comb, Y shapes), each face mapped.
+
+\paragraph{CAD parts.} \emph{CAD mesh size} and \emph{CAD elements}; \emph{CAD mesh}: \emph{Free} (Gmsh tetrahedra,
+or 4 hexahedra per tetrahedron), \emph{Swept hexahedra, mapped profile} or \emph{free profile} (the volume is recognised
+as an extrusion --- two opposite planar faces, side faces parallel to the direction, volume = area $\times$ length ---
+or a solid of revolution --- coaxial circular edges, Pappus theorem checked; its section becomes a sketch meshed like
+a sketch and swept; volume and centre of mass of the mesh checked; section touching the axis: hybrid), or
+\emph{Cartesian grid}. Unrecognised volumes: message and free mesh.
+
+\paragraph{Imported meshes.} \emph{Used as read} or \emph{remesh}: the outer surface is kept and the inside remeshed
+--- free Gmsh tetrahedra (surface triangles kept: same boundary nodes; or surface remeshed at the given size, sharp
+edges kept; C3D8R: 4 hexahedra per tetrahedron), Cartesian grid (trimmed voxels) or random Delaunay (no Gmsh); size 0
+= mean edge of the surface. The node sets of the file are lost.
+
+\paragraph{Node merge tolerance} (m): coincident nodes of the sources of a part are merged.
+
+\paragraph{Formulation.} \emph{Finite elements} or \emph{SPH particles} (each element replaced by $k^3$ particles:
+particles per element edge $k$, smoothing length $h$/spacing, artificial viscosity $\alpha$, $\beta$; failed particles
+keep a compaction pressure and optionally a granular shear strength: $K$, $G$, $B$, $M$, $\sigma_\text{HEL}$,
+$P_\text{HEL}$, $q_\text{max}$; Chapter~\ref{ch:sph}). \emph{Convert eroded elements to SPH particles}: an eroded
+element becomes particles that keep its mass and velocity.
+
+\paragraph{Hexahedra integration.} \emph{Reduced} (C3D8R, 1 point + hourglass control) or \emph{Full} (C3D8,
+$2\times2\times2$ points, selective B-bar, no hourglass, about 4 times the cost; Section~\ref{sec:hex8}).
+\emph{Deletion (C3D8)}: first point (default), all points (failed points carry no stress, element deleted when its 8
+points have failed; option \emph{hourglass control of partly failed elements}: viscous control $\times$ failed
+fraction), or \textbf{node splitting} (a failed point splits its nearest node: crack along the element faces, no loss
+of mass; reserve of nodes, contact between the lips, friction, release energy $G_f$).
+
+\paragraph{Hourglass (C3D8R).} \emph{Job setting} or own type (viscous, stiffness, combined, enhanced, none) with
+$q_v$, $q_s$; \emph{Scale with the tangent stiffness} $G_t/G$ and its minimum ratio (Section~\ref{sec:hourglass}).
+
+\paragraph{Distortion control.} Limit ratio $r$ (0.1 by default): compression penalty when $V/V_0 < r$ and extra
+hourglass stiffness when a relative corner Jacobian $< r$ (Section~\ref{sec:distortion}).
+
+\paragraph{Geometric erosion.} Element deleted when its critical step $< r\times$ its initial step, when $V/V_0$
+leaves [min, max], when the von Mises stress or $|p|$ exceeds a maximum, or when its minimum corner Jacobian (relative
+to the initial shape) is too small; 0 disables a criterion (Section~\ref{sec:geomerosion}).
+
+\paragraph{Phase-field damage.} Model (AT2, AT1, PF-CZM), $G_c$, $l$, Weibull strengths ($m$, $V_\text{eff}$, random or
+mean, seed), softening law, driving force, irreversibility, energy split (and $\gamma^*$), residual stiffness $k$,
+lip contact, fracture by erosion (threshold) or local remeshing (insertion criterion, cut threshold, after the cut,
+restore distance, reserve, check period, minimum step of the new elements), driving energy and degradation computed by
+the solver or by the user material (Chapter~\ref{ch:phasefield}).
+
+\subsection{Mesh analysis}
+\label{sec:gui:meshcheck}
+
+\emph{Analyze mesh of the selected parts\ldots} (all the meshed parts if none is selected) computes per element: scaled
+Jacobian, Cobra quality, aspect ratio, face angles (usual limits 10$^\circ$/160$^\circ$ for quadrangles,
+5$^\circ$/170$^\circ$ for triangles), face warping, dihedral angles of tetrahedra, size ratio with the neighbours,
+characteristic length and stable time step $l_e/c$ (as in the solver, EOS included); the time step and the estimated
+number of increments of the job, the 20 most penalising elements. Per part: unused nodes, degenerate or duplicate
+elements, unmerged coincident nodes and inner free faces (cut mesh), open or non-manifold edges, disconnected pieces,
+area, volume, mass, centre of gravity, inertia tensor and principal moments, SPH particles; optionally the overlaps
+between parts. The non-modal window gives statistics and histograms, colours the view by a metric, selects the
+elements beyond the limits (then \emph{Set\ldots}), and exports an HTML report and a CSV of the values per element;
+double-click a row to show the element.
+
+\subsection{Material orientation from a skeleton line}
+\label{sec:gui:orient}
+
+\emph{Generate material orientation} computes a line through the centroids of the sections of the part (followed slice
+by slice from the thinnest end, smoothed, curvature radius at least twice the section radius), drawn in cyan. For each
+element: axis 1 = direction of the nearest segment of the line, axis 3 = direction from the segment to the element,
+axis 2 = axis 3 $\times$ axis 1. The line is stored in the part and the axes recomputed at every meshing
+(bones, curved bars).
+
+\subsection{Batch meshing of fragments}
+\label{sec:gui:batch}
+
+\emph{Batch meshing\ldots} meshes many fragment surfaces (STL, PLY, VTK, VTU; ASCII or binary; volume VTK/VTU: outer
+surface), one per fragment, in independent Python processes. Element size per fragment: largest dimension / divisions
+or (volume / number of elements)$^{1/3}$, bounded by $[h_\text{min}, h_\text{max}]$. Methods: trimmed voxels
+(boundary nodes moved onto the original surface, sharp edges kept, a node that would degrade an element below the
+chosen quality moves back), stepped voxels, free C3D8R / C3D4 (Gmsh) or random Delaunay. Overlapping fragments are
+separated (only the smaller one yields the common zone; a fragment entirely inside its neighbours is removed), small
+voids can be closed, a final check removes the elements beyond the error limits. Outputs: \file{.npz} per fragment or
+per domain (parts of the model), \file{.inp} file.
+
+\section{Assembly tab}
+
+Positions the parts with exact operations; the history of the transformations can be undone. Choose the \emph{part to
+move} and the \emph{reference part}; points A and B are picked in the 3D view (\emph{Pick\ldots}: nearest node).
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Assembly tab.}\\
+\toprule
+Operation & Effect\\
+\midrule\endfirsthead
+\toprule
+Operation & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+Translation & by a vector (\emph{Apply}), \emph{Bring A onto B}, \emph{Move by d along A$\to$B}, \emph{Put A at d
+              from B}\\
+Rotation & about X / Y / Z or the axis A$\to$B through a point, by an angle\\
+Face to face & faces given by nodes selected with the rectangle: \emph{Opposite normals} or aligned, gap,
+               \emph{Centre}\\
+Snap & translate the part along a direction until contact with the reference part (impactors)\\
+Check & interpenetrations between parts (do it before every run)\\
+\end{longtable}
+}
+
+\section{Materials tab}
+\label{sec:gui:materials}
+
+The \emph{Case materials} list has \emph{New}, \emph{Duplicate}, \emph{Rename\ldots} and \emph{Delete}. The
+\emph{Persistent library} offers \emph{From library\ldots} (presets of Chapter~\ref{ch:ref:library} and your own
+materials, by family, with a filter, import / export \file{.json}; the source of each preset is in its tooltip) and
+\emph{Save to library\ldots} (stored for the next sessions; presets cannot be overwritten: load, modify and save under
+another name).
+
+\paragraph{Material form.} \emph{Family} (metals, polymers, ceramics, elastomers, composites, other, user (VUMAT)),
+which filters the models offered per module (Table~\ref{tab:families}); \emph{Density} $\rho$ (kg/m$^3$),
+\emph{Initial temperature} $T_0$ (K), \emph{Description}; then one box per module --- elasticity, hardening, rate,
+thermal softening, hyperelastic network (polymers), heating, equation of state, failure (initiation), damage evolution
+--- each with its model and its parameters (forms generated from the registry; Chapter~\ref{ch:ref:materials}). A
+\textbf{?} button beside each module opens its theory. The boxed formula under the forms shows the resulting law with
+the values of the parameters.
+
+\paragraph{Tables.} The piecewise-linear hardening ($\varepsilon_p$, $\sigma_y$) and the tabulated hyperelastic curve
+(strain, stress) are entered in a table: paste from a spreadsheet (Ctrl+V), import a CSV, stress in MPa or Pa; a
+preview shows the curve and its extrapolation (power-law trend beyond the last point).
+
+\paragraph{Test on 1 element.} Runs the solver on one element in tension, compression, simple shear, confined
+compression and hydrostatic loading, at several strain rates and temperatures (true quasi-static tests even at
+$10^{-3}$~s$^{-1}$), and compares with the theoretical response; rms / max differences, failure strain, formulas of the
+active graph, CSV export (Chapter~\ref{ch:mattest}).
+
+\paragraph{User material (VUMAT).} Family \emph{User (VUMAT)}: \emph{VUMAT file}, \emph{Scan} (detects the PROPS and
+SDVs used, prepares the PROPS list), optional \emph{Phase-field degradation file} (\code{vudegrade}), \emph{Units of
+the VUMAT and PROPS} (SI or mm-t-s-MPa), $E$ and $\nu$ for the time step and the hourglass (always SI),
+\emph{NSTATEV}, \emph{SDV driving erosion} (element deleted when it equals 0), \emph{SDV shown as PEEQ} and \emph{as
+damage}, \emph{Local variables persist between calls}, \emph{Debug build}, \emph{Initialisation call (t = 0)},
+\emph{Trace element in the job log}, \emph{PROPS} (one per line or pasted), \emph{Check PROPS}, \emph{Test on one
+element (tension)}, and the optional \emph{Orthotropic reference stiffness} (E1\ldots G23 typed or \emph{Fill from
+PROPS}). See Chapter~\ref{ch:vumat} and Section~\ref{sec:wf:vumat}.
+
+\section{Interactions tab}
+\label{sec:gui:interactions}
+
+Interactions link the parts. The master surface and the slave nodes of the selected row are highlighted in the view.
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Interactions tab.}\\
+\toprule
+Button & Effect\\
+\midrule\endfirsthead
+\toprule
+Button & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+Add Tie constraint\ldots & slave nodes bound to the master surface (non-coincident meshes); position tolerance (0 =
+                           10\,\% of the mean edge of the master surface)\\
+Add contact\ldots & contact pair: master part, slave part (the same part for self-contact)\\
+Add cohesive interface (delamination)\ldots & traction-separation springs between the slave nodes and the master
+                                               surface\\
+Add general contact\ldots & one interaction for all the parts (including those added later) or a list; options
+                            self-contact and exclusion of bonded pairs\\
+Edit\ldots, Delete selection & with several interactions selected, \emph{Edit\ldots} copies the behaviour of the
+                               edited one to all the selected interactions of the same kind (group edit)\\
+\midrule
+New contact property\ldots, New cohesive property\ldots & named parameter sets shared by several interactions\\
+Edit\ldots, Delete & editing a property updates all its interactions\\
+Property from the selected interaction\ldots & creates a property from an interaction\\
+Assign to the selected interactions\ldots, Detach the selected interactions & \\
+\end{longtable}
+}
+
+\paragraph{Contact dialog.} \emph{Normal behaviour}: \emph{Hard} (kinematic, no penetration) or \emph{Penalty}
+(normal stiffness $\times m/\Delta t^2$, 0.05--0.2, and damping); \emph{Friction coefficient} $\mu$ and
+\emph{Tangential penalty stiffness} ($\times m/\Delta t^2$); \emph{Symmetric} (two passes master $\leftrightarrow$
+slave); \emph{Adjust initial overlaps} (strain-free repositioning of the slave nodes). Use the finer mesh as slave.
+
+\paragraph{Cohesive dialog.} \emph{Input units} (SI or mm-t-s-MPa); stiffnesses $K_{nn}$, $K_{ss}$, $K_{tt}$;
+\emph{Damage initiation} (MAXS, QUADS, none) with $t_n^0$, $t_s^0$, $t_t^0$ and the pressure sensitivity $\mu_p$
+(\emph{$\mu_p$ also raises the shear fracture energy}); \emph{Evolution (linear softening)}: energy BK (with
+$G_{nC}$, $G_{sC}$, $G_{tC}$, $\eta$), energy mode-independent, or displacement at failure; \emph{Compression (before
+failure)}: cohesive stiffness or hard; \emph{Hard contact between the parts after failure} and its friction;
+\textbf{Advanced settings (optional)}: \emph{Stiffness from the adjacent elements} (interface thickness $t_i$, SDVs for
+VUMAT materials only) and \emph{Rate-dependent strengths and fracture energies} ($C_t$, $C_G$, $r_0$, $\tau$, maximum
+factor); \emph{Paste the *Surface Interaction \ldots{} *Damage Evolution lines} of an \file{.inp} file to fill the
+dialog. Theory: Chapter~\ref{ch:contact}; practice: Section~\ref{sec:wf:laminate}.
+
+\section{Boundary conditions tab}
+
+\emph{Add\ldots}, \emph{From mouse selection\ldots}, \emph{Edit\ldots}, \emph{Delete}. A condition has a name, a
+\textbf{node selection} and a type:
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Types of boundary conditions.}\\
+\toprule
+Type & Effect\\
+\midrule\endfirsthead
+\toprule
+Type & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+Encastre, Pinned & all velocities zero (solid elements have no rotational dof: both are the same)\\
+X / Y / Z symmetry & normal velocity zero\\
+Prescribed velocity & velocity components on the \emph{driven directions}, constant or multiplied by a time
+                      amplitude $a(t)$: $v(t) = \text{value}\times a(t)$, evaluated at mid-step like the velocities of
+                      the explicit scheme; also on rigid parts. Start the amplitude at 0 to avoid a shock\\
+Displacement / rotation & U1--U3 and UR1--UR3 free or blocked per axis; a blocked rotation binds the selection to its
+                          centre of mass by a rigid coupling (projection of momentum and angular momentum at each
+                          step)\\
+\end{longtable}
+}
+
+\paragraph{Node selections} (also used by initial conditions, loads and sets): mouse selection, whole part, plane
+(axis, value, tolerance), box (min, max), cylinder (axis, radii), NSET of an imported \file{.inp}; any selection can be
+restricted to one part. Geometric selections are re-evaluated on the current mesh; mouse selections are lists of nodes.
+
+\section{Initial conditions tab}
+
+\textbf{Initial velocities} (arrows in the view) on parts or selections --- the usual way to launch an impactor; rows
+are applied in order, the last one wins. \textbf{Initial temperatures} (K) per node selection (otherwise the $T_0$ of
+the material); the temperature of an element is the mean of its defined nodes.
+
+\section{Loads tab}
+
+\emph{Load type} then \emph{Create\ldots} or \emph{Create on mouse selection\ldots}; \emph{Edit\ldots}, \emph{Delete};
+the loaded surfaces are drawn in red and the forces as arrows.
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Loads.}\\
+\toprule
+Load & Definition\\
+\midrule\endfirsthead
+\toprule
+Load & Definition\\
+\midrule\endhead
+\bottomrule\endfoot
+Pressure & follower pressure (Pa, $> 0$ = compression) on a surface \emph{picked by click} (faces propagated within the
+           \emph{propagation angle}) or on the faces whose nodes are all in a node selection; faces of eroded
+           elements unloaded\\
+Surface traction & traction of given direction on a surface\\
+Concentrated force & total force shared equally between the nodes, or force applied to each node\\
+Moment & couple of forces about the centre of the selection\\
+Gravity & acceleration (m/s$^2$) on a selection\\
+Spatial amplitude & value $\times f(s, r, x, y, z)$ at the centre of each face: linear ($s = (\vect x - \vect O)\cdot
+                    \vect d$), spherical ($r = |\vect x - \vect O|$) or cylindrical mapping and a formula; \emph{Check /
+                    show on the model}\\
+\end{longtable}
+}
+
+\paragraph{Time amplitudes} (\emph{Add\ldots}, \emph{Edit\ldots}, \emph{Delete}): \emph{Time / amplitude table}
+(two columns pasted from a spreadsheet or imported from a CSV / text file) or \emph{Function of t} (\code{sin},
+\code{exp}, \code{ramp}, \code{smooth}, \code{tri}\ldots; Table of functions in Section~\ref{ref:conditions});
+\emph{Check} plots it. Amplitudes are shared by loads and prescribed velocities. Smooth ramps avoid exciting
+high-frequency oscillations; a step load creates a stress wave of twice the static value at reflections.
+
+\section{Sets tab}
+
+\emph{Node set from mouse selection\ldots}, \emph{Element set from mouse selection\ldots}, \emph{Add\ldots},
+\emph{Edit\ldots}, \emph{Delete}. A set has a node selection (mouse, click on a node or element, part, plane, box,
+cylinder, NSET) and, for element sets, the rule \emph{elements whose nodes are ALL selected} or \emph{with AT LEAST
+ONE selected node}. Sets are frozen at launch (\file{sets.npz}). Each set can have its own \emph{History output every
+(s)} (finer than the frames, written in \file{sethist.bin}) and its own list of output fields (U and STATUS always
+written). Sets can also be created from the results (criterion on a field, Section~\ref{sec:gui:results}). For sets of
+hundreds of thousands of entities only the needed part of \file{results.bin} is read.
+
+\section{Job tab}
+\label{sec:gui:job}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{7.0cm}>{\raggedright\arraybackslash}p{3.0cm}}
+\caption{Job settings.}\\
+\toprule
+Setting & Role & Advice\\
+\midrule\endfirsthead
+\toprule
+Setting & Role & Advice\\
+\midrule\endhead
+\bottomrule\endfoot
+End time (s) & simulated duration & a few wave transits\\
+Field outputs & number of outputs or interval between outputs (exact times) & 50--200 frames\\
+Critical time step factor & $\Delta t = f\,\Delta t_\text{crit}$ & 0.9 (0.6--0.8 if unstable)\\
+Hourglass control (C3D8R) & default type, $q_v$, $q_s$, \emph{Scale hourglass stiffness with the tangent stiffness} &
+                            viscous 0.1\\
+Combine the cohesive spring step with the element step & $1/\Delta t^2 = 1/\Delta t_e^2 + 1/\Delta t_s^2$ & off; on
+                            if the energy drifts\\
+Linear / quadratic bulk viscosity & $b_1$, $b_2$ & 0.06 / 1.2\\
+OpenMP threads & 0 = all the cores & physical cores\\
+Field output variables & fields written, component by component; SDV as a block & fewer = smaller files\\
+Write restart files, every (s) & restart at the end, on Stop, and periodically & long jobs\\
+Job folder & folder of the input, log and results & one per job\\
+\end{longtable}
+}
+
+\textbf{\textrm{Run the simulation}} checks the case (warnings listed; the check, the model building, the writing of
+the files and the compilation of user materials run in the background with the elapsed time in the status bar),
+writes the input, launches the solver and shows its log and progress. \textbf{Stop}: first click = clean stop (last
+frame and restart file written, the job can be continued); second click = kill. \textbf{Continue simulation\ldots}
+resumes a finished or stopped job from its restart file up to a new end time (same model; frames appended).
+
+\paragraph{Job queue.} \emph{Add current case\ldots} checks the case, writes its files into a new folder (proposed
+from the job folder: \file{run}, \file{run\_2}, \file{run\_3}\ldots; a folder with a job is never reused without
+confirmation) and appends it to the queue: the case can then be changed and added again, each job keeping its own
+model. \emph{Start queue} runs the pending jobs in order; when a job ends --- completed, stopped or failed --- the next
+one starts without any dialog (status and reason in the table and in the log). \emph{Pause queue} (the running job
+continues), \emph{$\blacktriangle$/$\blacktriangledown$} reorder, \emph{Rerun}, \emph{Remove}, \emph{Clear finished},
+\emph{Results} (or double-click) loads the results of a job; the results of the last job are loaded when it ends. The
+queue is kept between sessions (a job interrupted by closing the interface is marked failed). \emph{Run} stays usable
+when no queued job is running.
+
+\paragraph{Live monitoring.} The solver prints a progress line every 10\,\% of the simulated time and every 60~s of
+computing time (\code{COBRA\_PRINT\_INTERVAL}): step, time and percentage, time step, elapsed and remaining time,
+energy balance (and the line \code{energies / E0}), contact nodes, eroded elements, failed cohesive springs; the
+status bar repeats them.
+
+\section{Results tab}
+\label{sec:gui:results}
+
+{\small
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.6cm}}
+\caption{Results tab.}\\
+\toprule
+Control & Effect\\
+\midrule\endfirsthead
+\toprule
+Control & Effect\\
+\midrule\endhead
+\bottomrule\endfoot
+Field, Frame, time ($\mu$s), Go to frame & contour of a field at a frame (the nearest frame to a typed time)\\
+Animate, $|\!\!\blacktriangleleft$, $\blacktriangleright\!\!|$, MP4\ldots & animation; MP4 (imageio-ffmpeg) or GIF export with
+                                             common bounds\\
+Displayed parts, Isolate a part\ldots & show only some parts; double-click a part in the list to show only it,
+                                       right click: show only / hide / show all / restore the selection\\
+Value filter & only the elements whose value is $\geq a$, $\leq b$, in or outside $[a, b]$ (nodal fields: mean of
+               the element nodes); \emph{Show the filtered-out elements as a transparent ghost}\\
+Cohesive interfaces & with CSDMG, the slave faces of the interfaces coloured (all or one), the rest transparent
+                      (\emph{CSDMG: show interface surfaces only})\\
+Deformation scale & amplification of the displacements\\
+Contours & number of levels (2--256) or \emph{Continuous}; colour map; \emph{Average element fields at nodes};
+           \emph{Show mesh edges}; \emph{Overlay the undeformed geometry}; automatic (current frame) or manual limits\\
+SPH particles & apparent size in pixels, \emph{shaded spheres} or \emph{flat points} (remembered)\\
+Load results\ldots, Update results & read a job folder; reload while it runs\\
+Export to ParaView & \file{.vtu} + \file{.pvd} of all frames\\
+Energy balance\ldots & kinetic, internal, hourglass, bulk viscosity, contact, cohesive, external work, total\\
+Set histories\ldots & time histories on the sets (all entities, mean, min, max, sum), frames or own output; plot,
+                      CSV / TXT\\
+X/Y curves\ldots & any quantity against any other (Section~\ref{sec:wf:xy})\\
+Crack speed\ldots & crack length and speed (Chapter~\ref{ch:postprocessing})\\
+Create set from results\ldots & criterion $\geq$, $\leq$, between, outside on the displayed field, at the displayed
+                                frame, at least one frame or all frames; or from the mouse selection on the results\\
+\end{longtable}
+}
+
+\paragraph{Fields.} U, V, A (nodes); S11\ldots S31, MISES, PRESS, TRIAX, LODE, LODET; PEEQ, EPDOT, EEFF, EEDOT;
+logarithmic strains LE\_EQ, LE\_MAX, LE\_VOL, LE11\ldots{} (post-processing); TEMP, DENS; DAMAGE, CSDMG, FT; CFORCE,
+CPRESS, COPEN, CSLIP; EVDOT; STATUS; SDV$k$. Element values are shown per element or averaged at the nodes;
+invariants are recomputed from the components when all six are written (Chapter~\ref{ch:postprocessing},
+Table~\ref{tab:outfields}).
+
+\paragraph{Plot windows.} All the curve windows (set histories, X/Y curves, energy balance, probe, crack speed,
+material test) have a toolbar: Home, Back / Forward, Pan (right button: stretch the axes), Zoom (rectangle; right
+button: zoom out), Subplots, Customize (limits, labels, linear / log scales, colours, styles, markers), Save (PNG, PDF,
+SVG\ldots), \textbf{Data cursor} (nearest point with its curve, $x$ and $y$; left click keeps the label, right click
+removes them), \textbf{Copy data} (tab-separated, for a spreadsheet) and Grid. Keyboard: \code{h} home, \code{p} pan,
+\code{o} zoom, \code{g} grid, \code{l} / \code{k} log scale of $y$ / $x$.
+
+\section{Keyboard shortcuts}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{ll}
+\toprule
+Key & Action\\
+\midrule
+Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+I, Ctrl+Q & new, open, save case; import meshes; quit\\
+Ctrl+1 \ldots{} Ctrl+7 & standard views\\
+Ctrl+Shift+N & dark mode\\
+F1 & help of the current tab or dialog\\
+F11 & full screen\\
+Shift / Ctrl (selection) & add / remove\\
+Ctrl+A (tables) & select all\\
+Ctrl+Z, Ctrl+Y, Del, Esc (sketcher) & undo, redo, delete, end the current tool\\
+Ctrl+V (tables of materials, amplitudes) & paste from a spreadsheet\\
+Ctrl+F (help) & search\\
+\bottomrule
+\end{tabular}
+\caption{Keyboard shortcuts.}
+\end{table}

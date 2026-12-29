@@ -1,0 +1,57 @@
+\chapter{Consolidated checklist of limitations and points to check}
+\label{app:limitations}
+
+The points below gather the ``Limitations, assumptions and points to check'' sections of the chapters, to serve as a
+single checklist when a computation is set up or reviewed. The first column gives the chapter.
+
+\begin{longtable}{p{0.06\textwidth}p{0.86\textwidth}}
+\toprule
+Ch. & Point \\ \midrule \endhead
+\ref{ch:architecture} & At most 128 colours per block (greedy colouring). Native byte order and versioned binary layouts:
+  Python package and solver from the same version. Developer environment variables change the numerics: identical
+  values are needed when a run is continued. \\
+\ref{ch:time} & Element-wise critical-step estimate: time-step factor $\approx 0.9$, lower ($0.6$--$0.8$) with distorted
+  elements, light nodes or stiff penalties. External work by the rectangle rule on the force of the beginning of the
+  step. Internal energy of hyperelastic laws = work of the stress. \\
+\ref{ch:elements} & \code{inv3} does not test the determinant despite its comment. Face area of $l_e$ approximated by the
+  diagonals. Viscous hourglass coefficient capped by the nodal masses. Hourglass energy of C3D8R to monitor
+  ($< 5$--$10\,\%$ of the internal energy); enhanced control exact for parallelepipeds; distortion penalty counted in the
+  hourglass energy. C3D8 uses the C3D8R critical step; C3D8 and C3D4 stiff in bending, C3D4 locks in isochoric
+  plasticity. \\
+\ref{ch:material} & Hyperelastic laws without EOS ignore the hardening model. Hyperelastic wave modulus = initial
+  $K + \frac43\mu_0$ (stiffening laws: reduce the time-step factor). Positional parameters: registry and Fortran must
+  change together. Explicit temperature (no conduction). \\
+\ref{ch:elasticity} & $E(T)$ applied to the stress increment (no relaxation of a stored stress) and evaluated at the
+  temperature of the beginning of the step. Orthotropic $K$ and $G$ for the wave speed are bounds. Tabulated hyperelastic
+  law in $\bar I_1$ only, one branch of the table. Mie-Grüneisen denominator bounded at extreme compression. \\
+\ref{ch:plasticity} & Isotropic hardening only. Temperature of the beginning of the step in $\Theta$. Orthotropic return
+  by bisection. Pressure of the trial state in pressure-dependent strengths. The power-law trend of a piecewise-linear
+  table governs large strains: the table must extend far enough. \\
+\ref{ch:failure} & Erosion energy depends on the element size ($G_v \approx G_c/l_e$). $\varepsilon_\text{max}$ applies to
+  every failure model. Scalar damage degradation. JH-2 damage without evolution energy. C3D8: deletion at the first failed point by default, at the eighth with \code{point\_deletion = all} (partly failed element without hourglass control: watch the kinetic energy). Node splitting (\code{point\_deletion = split}): cracks along the element faces only (mesh-dependent paths, fragments at least two elements thick), reduced step after each event, number of splits bounded by the node reserve. JC triaxiality normalised by
+  $\sigma_y$. Eroded elements leave the contact (unless converted to SPH), their mass stays on the nodes; cohesive springs of orphan
+  nodes released. Abnormal nodal speeds reported only beyond $10\,v_\text{ref}$ (no reference speed without initial or
+  prescribed velocity). \\
+\ref{ch:vumat} & Effective VUMAT wave modulus estimated a posteriori. Deletion SDV convention. \varx{SAVE} variables
+  serialise the calls. Without orientation: global frame, not corotational (anisotropic or $\bm U$-based laws need an
+  orientation). \\
+\ref{ch:contact} & Node-to-surface volumetric contact (edge-edge crossings not detected). Pre-existing penetrations tolerated
+  by default; nodes deeper than $0.5h$ ignored. Penalty stiffnesses $\propto m/\Delta t^2$, $\kappa < 1$. Cohesive
+  initiation separation from proportional loading. \\
+\ref{ch:loads} & Prescribed velocities constant or multiplied by a time amplitude evaluated at mid-step (start the amplitude at 0 to avoid a shock). Pressures shared equally between the face nodes. \\
+\ref{ch:phasefield} & Mesh size $\le l/2$. Laplacian on the initial geometry. One step of lag. Projection-based
+  irreversibility in the non-variational variant. Remeshing cut points clamped to $[0.2, 0.8]$. \\
+\ref{ch:sph} & Kernel interaction within a block only. $h$ clipped to $[0.5, 2]h_0$. Corrected gradient not exact with
+  deficient neighbourhoods. No tensile-instability correction. \\
+\ref{ch:io} & Results in float32. Contact forces computed at output steps only. Restart with the same solver and
+  \filex{input.bin}; with local remeshing, continued and direct runs agree exactly in sequential runs and to a few $10^{-5}$ with several threads. \\
+\ref{ch:preprocessing} & Node merging inside a part only. Tie slave nodes beyond the tolerance not tied. Random hexahedral
+  meshes: more elements, smaller critical step. Amplitude expressions sampled into tables. Axisymmetric conversion: median section of 36 meridian half-planes, non-axisymmetric parts only reported; overlaps removed by polygon difference. \file{.inp} export: models without keyword equivalent reported, fully integrated 2D quadrilaterals written reduced. \\
+\ref{ch:postprocessing} & Element fields on node sets are averages. X/Y interpolation smooths fast events. LE components in
+  the reference configuration. Single precision of the stored fields. \\
+\ref{ch:mattest} & Homogeneous references (constitutive verification only). Inertia scaling changes the density seen by the
+  element. Test tolerances of a few per mille. \\
+\ref{ch:interface} & The journal records the case, not the display. Files of heavy operations referenced, not regenerated,
+  at replay. \\
+\bottomrule
+\end{longtable}

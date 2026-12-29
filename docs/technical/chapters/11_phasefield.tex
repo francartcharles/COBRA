@@ -1,0 +1,134 @@
+\chapter{Phase-Field Fracture and Remeshing}\label{chap:phasefield}
+\label{ch:phasefield}
+
+Per part, a nodal damage field $d\in[0,1]$ regularises the crack over a width of the order of an internal length $l$.
+\filex{cobra_phasefield.f90} couples it to the explicit solver through a staggered scheme; \filex{cobra_remesh.f90}
+optionally replaces the damaged band by a discrete crack (local remeshing and node splitting). This chapter gives the
+equations as implemented.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{phase_field.png}
+\caption{Left: one-dimensional profiles of the AT2 and AT1 phase fields. Right: degradation functions.}
+\end{figure}
+
+\section{Models}
+
+Three models are available (header of the module, lines 1--26):
+\begin{itemize}
+\item \textbf{AT2}: $g(d) = (1-d)^2$, no elastic threshold;
+\item \textbf{AT1}: linear dissipation, elastic threshold $\psi_c = 3G_c/16l$;
+\item \textbf{PF-CZM} (Wu 2017): $\alpha(d) = 2d - d^2$, $c_\alpha = \pi$,
+\begin{equation}
+g(d) = \frac{(1-d)^p}{(1-d)^p + a_1d + a_1a_2d^2 + a_1a_2a_3d^3}, \qquad a_1 = \frac{4E_0G_f}{\pi\,l\,f_t^2},
+\end{equation}
+with linear softening ($p = 2$, $a_2 = -\tfrac12$), exponential ($p = 2.5$, $a_2 = 2^{5/3} - 3$) or Cornelissen
+($p = 2$, $a_2 = 1.3868$, $a_3 = 0.6567$) and the Rankine driving force $Y = \langle\sigma_1\rangle^2/2E_0$,
+$H = \max(H_0, \max_t Y)$, $H_0 = f_t^2/2E_0$: the strength $f_t$ and the fracture energy $G_f$ are independent of $l$.
+Optionally the strengths follow a Weibull distribution per element.
+\end{itemize}
+A residual stiffness $k$ is kept: $g_k(d) = g(d)(1-k) + k$ (\srcx{pf_g}, \srcx{pf_gb}, lines 44--61).
+
+\section{Staggered scheme}
+
+At each time step:
+\begin{enumerate}
+\item \textbf{Displacements} (explicit): the constitutive law (built-in or VUMAT) computes the \emph{effective}
+  (undamaged) stress $\bm\sigma^+$; the driving energy of each element is computed from $\bm\sigma$, $K$, $G$
+  (\srcx{pf_psi}, \srcx{pf_drive}):
+  \begin{equation}
+  \psi^+ = \frac{\bm s:\bm s}{4G} + \frac{\langle p\rangle_+^2}{2K} \ \text{(Amor)}, \quad \text{spectral (Miehe)}, \quad
+  \text{star-convex}, \quad \text{or total } \psi,
+  \end{equation}
+  with the history $H = \max(H, \psi^+)$ (irreversibility); the spectral split uses the positive parts of the
+  principal strains, the elastic strain being recovered from the effective stress with $K$ and $G$ (\srcx{spectral},
+  lines 132--154).
+\item \textbf{Damage}: nodal, non-local field solved \emph{implicitly} (\srcx{pf_solve}, lines 809--1125):
+  \begin{align}
+  \text{AT2:}&\quad \Big(\frac{G_c}{l} + 2H\Big)d - G_c\,l\,\Delta d = 2H, \\
+  \text{AT1:}&\quad 2\tilde H\,d - \tfrac34G_c\,l\,\Delta d = 2(\tilde H - \psi_c), \quad \tilde H = \max(H, \psi_c), \\
+  \text{PF-CZM:}&\quad g'(d)H + \frac{2G_f}{\pi l}(1-d) - \frac{2G_fl}{\pi}\Delta d = 0 ,
+  \end{align}
+  the last one nonlinear and solved by Newton (Jacobian $2G_f/\pi l + g''(d)H$, $g$ convex). The reaction terms are
+  lumped at the nodes, the Laplacian is assembled once on the initial geometry (CSR structure, \srcx{pf_pattern},
+  \srcx{elem_lap}) with zero flux on the boundaries, and the contributions of eroded elements are removed. The linear
+  systems are solved by a parallel conjugate gradient with Jacobi preconditioner started from the previous $d$
+  (\srcx{pcg}, lines 992--1050; convergence on the Jacobi correction $\max|r_i/K_{ii}|$). Irreversibility is enforced by
+  the projection $d \leftarrow \min(\max(d, d^n), 1)$, or, in the variational variant, by an active-set method for the
+  obstacle problem $d^n \le d \le 1$ (\srcx{bounded}, lines 1055--1107). The element damage is the average of its nodal
+  values.
+\item \textbf{Degradation} (local, \srcx{pf_degrade}, lines 197--224): with $g = g_k(d)$,
+  \begin{itemize}
+  \item total: $\bm\sigma = g\,\bm\sigma^+$;
+  \item Amor: $\bm\sigma = g\,\bm\sigma^+$, a compressive mean stress $\sigma_m < 0$ being restored
+    ($\sigma_{ii} \mathrel{+}= (1-g)\,\sigma_m$);
+  \item spectral: $\bm\sigma = \bm\sigma^+ - (1-g)\,\bm\sigma^{(+)}$, $\bm\sigma^{(+)}$ the tensile spectral part;
+  \item star-convex: degraded deviator and a mean stress degraded in tension, partly in compression.
+  \end{itemize}
+\end{enumerate}
+The coefficient of the Laplacian is $G_cl$ (AT2), $\tfrac34G_cl$ (AT1) or $2G_fl/\pi$ (PF-CZM) (\srcx{lap_coef}).
+
+\begin{caution}[Point to check --- one step of lag]
+The damage of step $n$ is applied to the stresses of step $n+1$: one explicit step of lag, which the module header
+considers negligible compared with the time scale of crack growth. The anti-hourglass stiffness of C3D8R elements is
+degraded like the material ($r_t \leftarrow r_t\,g$).
+\end{caution}
+
+\section{Local remeshing and node splitting}
+
+In the ``remeshing'' mode (\filex{cobra_remesh.f90}), every \varx{rm_every} steps:
+\begin{enumerate}
+\item \textbf{candidates}: elements whose maximum nodal $d$ exceeds a threshold, without a node already on a crack face,
+  outside the neighbourhood ($1.5\,l$) of an inserted crack except near its front;
+\item \textbf{crack path} = ridge of the $d$ field: a nodal level set $\phi$, first moment of $d$ along the normal of the
+  band within a ball of radius $R = \max(2l, 2.5h)$ (normal: principal eigenvector of the structure tensor of
+  $\nabla d$ in the same ball, oriented step by step), which vanishes in the middle of the band even when $d$ saturates;
+  $\phi = 0$ is imposed on the front of the cracks already inserted (continuity);
+\item \textbf{cut elements} (edges changing sign where $d \ge$ threshold at the cut point) and transition elements
+  (neighbours sharing a cut edge, no hanging node);
+\item \textbf{conforming split}: hexahedron $\to$ 12 tetrahedra (central point; face diagonals chosen from the smallest
+  node number, identical for both neighbours), then successive bisections along the cut edges, cut point at
+  $t = \phi_a/(\phi_a - \phi_b)$ clamped to $[0.2, 0.8]$ (no flattened element);
+\item \textbf{crack faces} between child tetrahedra on opposite sides of $\phi = 0$, and \textbf{node splitting}: for each
+  node of these faces, one node per connected component of its elements (adjacency through non-cracked faces);
+\item \textbf{exact transfer} of the element-wise fields (stresses, state variables, SDV, history, $d$) to the children;
+  new nodes interpolated (position, velocity, acceleration, $d$); masses recomputed (total mass conserved), momentum
+  conserved; mass added to tetrahedra whose critical step is below \varx{rm_dtr} times the initial step;
+\item self-contact between crack faces, pressures transferred to the child faces, inherited boundary conditions,
+  phase-field Laplacian rebuilt;
+\item optional ``restored stiffness'': elements closer than $2l$ to the crack (and farther than $1.5l$ from its front)
+  are locked (the transmitted stress is kept, $d = 0$, history frozen); otherwise $d$ is kept (discrete crack +
+  damaged band).
+\end{enumerate}
+The created tetrahedra occupy slots of a reserve block distributed by colour (conflict-free assembly), and each event
+is written to \filex{remesh.bin} for the result display. A stress-based insertion criterion (non-local principal stress
+$\ge f_t$: cut and extrinsic cohesive lips) is available for very brittle materials. The stiffness of the lip springs (bounded by $0.4\,m_r/(\Delta t^2 A)$, never relaxed)
+enters the critical step, combined with that of the elements (as for node splitting, Chapter~\ref{ch:failure}).
+
+\paragraph{2D models.} The same procedure runs on plane strain, plane stress and axisymmetric parts (\varx{model_dim}
+$> 0$, \code{set\_dim}): the simplices are triangles (reserve block of the formulation of the part: CPE3, CPS3 or CAX3,
+same thickness), a quadrilateral is split into 4 triangles around its central point (its edges are shared as they
+are, no diagonal to agree on), a triangle is bisected along its cut edges in the same global order. The crack faces are
+the edges between child triangles on opposite sides (stored with a third node 0), adjacency between elements around a
+node goes through a shared edge (2 nodes), the crack front is the unsplit end node of the crack edges (distance to the
+front = distance to these nodes). Volumes and masses follow the 2D elements: initial volume = area $\times$ thickness or
+ring volume $2\pi \int r\,dA$, lumped masses of \code{el2d\_mass} (more mass on the outer nodes in axisymmetry), critical
+step from \code{el2d\_char\_length}. Contact sides of the lips are the edges $(a, b)$ stored as the degenerate facet
+$(a, b, b)$ of the 2D contact; pressures on cut edges are carried to the child edges (counter-clockwise, outward). For
+the stress-based insertion, the principal stress and its direction are the in-plane ones (plane strain: $\sigma_{33}$
+never defines the crack plane), and the tributary area of a cohesive pair is the length $\times$ thickness / 2 of the
+crack edges of the node (axisymmetric: ring area $2\pi L (2r_a + r_b)/6$). Plane stress: the out-of-plane component of
+the degraded stress is set to zero in the internal energy (the split of the degradation may leave a $\sigma_{33}$ that
+would work on the thickness strain).
+
+\section{Limitations, assumptions and points to verify}
+
+\begin{itemize}
+\item The mesh must resolve the internal length: elements of size $\le l/2$ in the crack region.
+\item The Laplacian is assembled on the \emph{initial} geometry (small rotations of the damaged region assumed).
+\item One explicit step of lag between the damage and the stresses.
+\item With the projection $d \leftarrow \max(d, d^n)$ (non-variational variant) the irreversibility is enforced after the
+  linear solve, not as a constraint of the minimisation.
+\item Remeshing: the cut points are clamped to $[0.2, 0.8]$ of the edges; the crack path is therefore displaced by up to
+  $0.2$ edge lengths from the ridge of $d$; mass may be added to tiny tetrahedra / triangles (reported in the log).
+\end{itemize}
