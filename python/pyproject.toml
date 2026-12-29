@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cobra"
+version = "0.1.0"
+description = "Interface Python du solveur elements finis explicite Cobra (Fortran)"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.22"]
+
+[project.optional-dependencies]
+plot = ["matplotlib"]
+gui = ["pyside6", "pyvista", "pyvistaqt", "imageio", "imageio-ffmpeg", "scipy", "matplotlib"]
+cad = ["gmsh"]
+
+[project.scripts]
+cobra-gui = "cobra.gui.app:main"
+
+[tool.setuptools]
+packages = ["cobra", "cobra.gui"]
+
+[tool.setuptools.package-data]
+"cobra.gui" = ["cobra.ico", "cobra.png", "help_img/*.png"]
